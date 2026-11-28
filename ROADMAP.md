@@ -463,7 +463,7 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   traceback that read like a portal crash, a stray `</div>` that closed the settings
   form early, and window times rendering in the wrong timezone.
 
-**v2.0.1** (rc.1, 2026-11-28) - the 2.0.1 security and performance audit
+**v2.0.1** (2026-11-28) - the 2.0.1 security and performance audit
 - Sign-in lockouts and the report-form limit per client instead of process-wide (no more
   locking the admin out from outside), with the 2FA step-ups on their own budget.
 - Unlinked visitors can no longer request through Seerr as its admin; the restore route

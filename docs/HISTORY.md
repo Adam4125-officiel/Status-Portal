@@ -2689,3 +2689,13 @@ fixes below each landed as their own commit.
   settings read created the file. `conftest.py` now sets a key and a throwaway default
   path before importing anything; two full runs left no `instance/` behind.
 
+## 2.0.1-rc.2 on the real install, then 2.0.1 (2026-11-28)
+
+The owner skipped rc.1 and installed rc.2 on the real portal, then went through a test list
+covering the update itself (the database compaction on the first start), the proxy
+settings, the public page (uptime strip hover and tap readout, the silent refresh, the
+theme), the admin pages with password and 2FA, a 2FA step-up, the test notification and a
+Seerr request, and reported that everything works. 2.0.1 is rc.2 with only `VERSION` and
+this note changed. Which of the optional checks (the per-client lockout from a phone on
+mobile data, an unlinked Seerr user, an incident round trip) were run was not reported.
+
