@@ -757,7 +757,7 @@ def test_indexes_are_created_on_a_database_that_predates_them(isolated_db):
     problem _ensure_column() solves for columns. CREATE INDEX IF NOT EXISTS does
     apply to an existing table, unlike CREATE TABLE IF NOT EXISTS."""
     conn = db.get_db()
-    conn.execute("DROP INDEX idx_status_history_service_checked")
+    conn.execute("DROP INDEX idx_status_history_checked")
     conn.commit()
     conn.close()
 
@@ -767,7 +767,62 @@ def test_indexes_are_created_on_a_database_that_predates_them(isolated_db):
     names = {r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
     conn.close()
-    assert "idx_status_history_service_checked" in names
+    assert "idx_status_history_checked" in names
+
+
+def test_a_retired_index_is_dropped_from_an_existing_database(isolated_db, caplog):
+    """Audit #P2: idx_status_history_service_checked was the biggest object in the file
+    and nothing read it once uptime moved to status_daily. An existing database loses it
+    (and is compacted once); a fresh one never gets it."""
+    conn = db.get_db()
+    conn.execute("CREATE INDEX idx_status_history_service_checked "
+                 "ON status_history (service_id, checked_at, status)")
+    conn.commit()
+    conn.close()
+
+    with caplog.at_level("INFO"):
+        db.init_db()
+    conn = db.get_db()
+    names = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+    conn.close()
+    assert "idx_status_history_service_checked" not in names
+    assert "compacted" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        db.init_db()  # nothing left to drop: no second VACUUM
+    assert "compacted" not in caplog.text
+
+
+def test_the_start_up_status_daily_top_up_reads_by_date_not_the_whole_table(isolated_db):
+    """With the per-service index gone, the substr() test alone would scan every row on
+    every start; the extra checked_at bound lets it use idx_status_history_checked."""
+    conn = db.get_db()
+    plan = " ".join(str(r[3]) for r in conn.execute(
+        "EXPLAIN QUERY PLAN " + db._STATUS_DAILY_FROM_HISTORY_SQL,
+        ("2026-11-27", "2026-11-28")).fetchall())
+    conn.close()
+    assert "idx_status_history_checked" in plan
+
+
+def test_the_top_up_still_fills_the_days_after_the_newest_daily_row(isolated_db):
+    """The day-after bound must not lose the first missing day."""
+    sid = db.create_service({"name": "S", "url": ""})
+    conn = db.get_db()
+    conn.execute("INSERT INTO status_daily (service_id, day, checks, down_checks, "
+                 "maintenance_checks, avg_response_ms, response_samples) "
+                 "VALUES (?, '2026-11-20', 5, 0, 0, NULL, 0)", (sid,))
+    for ts in ("2026-11-20T23:59:59+00:00", "2026-11-21T00:00:00+00:00",
+               "2026-11-21T12:00:00+00:00", "2026-11-22T08:00:00+00:00"):
+        conn.execute("INSERT INTO status_history (service_id, status, response_ms, checked_at) "
+                     "VALUES (?, 'operational', 10, ?)", (sid, ts))
+    conn.commit()
+    db._backfill_status_daily(conn)
+    rows = dict(conn.execute("SELECT day, checks FROM status_daily WHERE service_id=?",
+                             (sid,)).fetchall())
+    conn.close()
+    assert rows == {"2026-11-20": 5, "2026-11-21": 2, "2026-11-22": 1}
 
 
 def test_public_integrations_by_service_matches_the_per_service_filter(isolated_db):

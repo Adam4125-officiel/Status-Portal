@@ -2612,4 +2612,12 @@ fixes below each landed as their own commit.
   are now built once per 60 s cache refresh and the duplicate attribute is gone:
   6.8 ms and 233 KB (11 KB gzipped) on the same seeded scratch database. Not checked in
   a real browser: the touch/keyboard readout now reads `title` instead of `data-label`.
+- **A 28 MB index nothing read (#P2).** `idx_status_history_service_checked` backed the
+  per-service uptime count until the daily aggregates took over; since then nothing read
+  it, but every health check still updated it. On a seeded scratch database (14 days, 27
+  services) it was 28 MB against a 15 MB table. It is now dropped at start-up, followed by
+  one VACUUM: that database went from 59 MB to 28 MB, in 0.23 s here (expect seconds on a
+  large file on a spinning disk). The start-up top-up of `status_daily` had been relying
+  on it - its `substr()` filter can't use the date index - so it gained a plain
+  `checked_at` bound and now reads by date instead of scanning.
 

@@ -95,7 +95,14 @@
 - **Indexes go in `init_db()`'s explicit list, not inline in `CREATE TABLE`.** Same
   reasoning as `_ensure_column()`: `CREATE TABLE IF NOT EXISTS` is a no-op on an
   existing database, so an inline index would never appear on any real user's
-  database. `CREATE INDEX IF NOT EXISTS` applies to both.
+  database. `CREATE INDEX IF NOT EXISTS` applies to both. **An index nothing reads any
+  more goes in `db.RETIRED_INDEXES`** (not just out of the list - an existing database
+  would keep it forever): `_drop_retired_indexes()` drops it and VACUUMs once, on the
+  start that removed something. `status_history` keeps only `idx_status_history_checked`;
+  the per-service covering index was retired in 2.0.1 (`docs/HISTORY.md` → "A 28 MB
+  index nothing read"). A query on `status_history` that filters on
+  `substr(checked_at, ...)` can't use that index - give it a plain `checked_at` bound
+  too, as `_STATUS_DAILY_FROM_HISTORY_SQL` does.
 - **The database runs in WAL mode.** SQLite's default rollback journal makes readers
   and writers block each other database-wide, so the background health-check thread's
   writes stall every request handler that touches the DB (up to the 5s busy timeout,
