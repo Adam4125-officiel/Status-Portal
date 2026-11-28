@@ -190,6 +190,17 @@
   With that rule an anonymous visitor can still get a copy of the status page (at most
   15 s old, then whatever Cloudflare still holds as stale) when the origin is down, and a
   signed-in visitor or the admin always reaches the origin.
+- **`script-src` is `'self'` only - no `'unsafe-inline'`** (since 2.0.1). An inline
+  `<script>` body or an `on*=` attribute in a template is dead in every browser: the page
+  silently stops doing what it did. Behaviour goes in a file under `static/js` (loaded
+  with `asset_url()`); a value from the server goes in a `data-*` attribute on the
+  script's own tag (`public_refresh.js`/`main.js`: `data-refresh-seconds`, `theme.js`:
+  `data-signed-in`, `admin_search.js`: `data-search-url`) or on the element it drives
+  (`kiosk.js`). The pre-paint theme script is `theme_boot.js`, a blocking `<script src>`
+  in `<head>`. `test_templates_have_no_inline_scripts_or_event_handlers` enforces it;
+  verified page by page in Chromium (`docs/HISTORY.md` → "Inline scripts out of the
+  CSP"). `style-src` keeps `'unsafe-inline'` - there are ~440 `style=` attributes, and
+  injected CSS is a much smaller risk than injected script.
 - **`set_security_headers` also sets `base-uri 'self'`, `form-action 'self'` and
   `object-src 'none'`** (not covered by `default-src`), `Permissions-Policy` and
   `Cross-Origin-Opener-Policy: same-origin`. A form posting to another site would now be

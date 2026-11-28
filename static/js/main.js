@@ -1,7 +1,10 @@
 (function () {
-  // 0 means "this page opted out" (forms, search results, error pages): never reload.
-  if (window.PORTAL_REFRESH_SECONDS === 0) return;
-  var REFRESH_SECONDS = window.PORTAL_REFRESH_SECONDS || 60;
+  // From its own <script> tag's data-refresh-seconds (no inline script may set a global
+  // under the CSP). 0 means "this page opted out": never reload.
+  var self = document.querySelector('script[data-refresh-seconds]');
+  var configured = self ? parseInt(self.getAttribute('data-refresh-seconds'), 10) : NaN;
+  if (configured === 0) return;
+  var REFRESH_SECONDS = configured || 60;
   var remaining = REFRESH_SECONDS;
   var el = document.getElementById('refresh-countdown');
 

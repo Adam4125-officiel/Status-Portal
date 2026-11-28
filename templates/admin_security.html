@@ -104,7 +104,7 @@
   {% if key %}
   <div class="field">
     <label for="{{ field }}">{{ label }}</label>
-    <input type="text" id="{{ field }}" value="{{ key }}" readonly onclick="this.select()">
+    <input type="text" id="{{ field }}" value="{{ key }}" readonly data-select-on-click>
     <div class="field-hint">{{ hint }} Regenerating stops the old key immediately.</div>
   </div>
   {% else %}

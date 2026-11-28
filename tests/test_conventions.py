@@ -586,6 +586,32 @@ def test_the_inline_handler_allow_list_has_no_stale_entries():
     assert not stale, f"Allow-list entries that no longer match anything: {sorted(stale)}. Remove them."
 
 
+def test_templates_have_no_inline_scripts_or_event_handlers():
+    """The CSP's script-src is 'self' (no 'unsafe-inline'), so an inline <script> body
+    or an on*= attribute is silently dead in every browser - the page just stops doing
+    whatever it did. Configuration goes to a script through data-* attributes on its
+    <script> tag (public_refresh.js, theme.js, admin_search.js) or on the element it
+    drives (kiosk.js); behaviour goes in a file under static/js."""
+    offenders = []
+    for path, src in _template_files():
+        for match in re.finditer(r"<script\b([^>]*)>(.*?)</script>", src, re.DOTALL | re.IGNORECASE):
+            if "src=" not in match.group(1) or match.group(2).strip():
+                offenders.append(f"{path}:{src[:match.start()].count(chr(10)) + 1}: inline <script>")
+        for match in re.finditer(r"<[a-zA-Z][^>]*?\s(on[a-z]+)\s*=", src):
+            offenders.append(f"{path}:{src[:match.start()].count(chr(10)) + 1}: {match.group(1)}= handler")
+    assert not offenders, (
+        "Inline script the CSP would block:\n  " + "\n  ".join(offenders) +
+        "\nMove it into a file under static/js (loaded with asset_url()) and pass any "
+        "value through a data-* attribute.")
+
+
+def test_the_csp_does_not_allow_inline_scripts():
+    """The check above is only worth having while this holds."""
+    src = _read("app.py")
+    csp_line = next(line for line in src.splitlines() if '"script-src ' in line)
+    assert "unsafe-inline" not in csp_line and "unsafe-eval" not in csp_line
+
+
 # ---------------------------------------------------------------------------
 # Test isolation
 # ---------------------------------------------------------------------------

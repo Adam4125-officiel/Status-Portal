@@ -200,6 +200,9 @@
   `_register_step_up_failure()`/`_register_step_up_success()`, though: without it the
   form was an unthrottled code-guessing loop for anyone holding a session cookie. See
   `auth-and-accounts.md` → "Sign-in throttling" for the three budgets.)
+- **No inline JS at all in templates** - the CSP's `script-src 'self'` blocks it (see
+  `sessions-caching-db.md`). The rule below predates that and still holds as the reason
+  values never go *into* script text: put them in `data-*` attributes.
 - **Never interpolate a value from outside the portal's own admin into an inline JS
   event-handler attribute** (e.g. `onsubmit="return confirm('...' + x + '...')"`).
   Jinja's HTML-attribute escaping does not protect a value the browser HTML-decodes

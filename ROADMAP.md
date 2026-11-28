@@ -305,9 +305,6 @@ ones presented is in `docs/HISTORY.md` → "The 1.9.1 security and performance a
   Jellyfin from the portal's IP, so one username guessed from many addresses can trip
   Jellyfin's own per-user lockout and hides the attacker from Jellyfin's logs. A
   per-username cap below Jellyfin's threshold would close that. **S.**
-- **Drop `'unsafe-inline'` from the CSP** (SEC-14). Needs the four inline scripts moved
-  to files and the remaining `on*=` handlers converted, then a real-browser pass over
-  every page. **M.**
 - **Signed releases** (SEC-16). Integrity checks protect the transfer, not the
   publisher; a detached signature with the public key in the repo would. **M.**
 - **Scope for the Games Portal notify key** (SEC-17). A leaked key can message any user
@@ -322,7 +319,7 @@ ones presented is in `docs/HISTORY.md` → "The 1.9.1 security and performance a
 The 2.0.1 audit ranked its findings #S (security) and #P (performance); what shipped is
 in `docs/HISTORY.md` → "Security and performance audit". These were left out on
 purpose - each needs a decision, or is too small to matter yet. The CSP and signed
-releases are the SEC-14/SEC-16 items above. A TOTP replay guard (#S5) is **not**
+releases are the SEC-16 item above (the CSP one, SEC-14, shipped in 2.0.1). A TOTP replay guard (#S5) is **not**
 planned: it was built once and removed at the owner's request (`auth-and-accounts.md`).
 
 - **With 2FA off, a session cookie alone reaches every step-up action** (backup
@@ -477,6 +474,8 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   no longer reads anonymous 128 MB uploads; enabling 2FA needs the password; 12-character
   admin passwords; HSTS with `PORTAL_FORCE_HTTPS_COOKIES`.
 - `PORTAL_BEHIND_PROXY` actually works under waitress now.
+- The CSP no longer allows inline scripts (SEC-14): every script is a file, and a
+  convention test keeps templates free of inline `<script>` and `on*=`.
 - Public page about 2.3x cheaper to render (cached uptime strips), the database about
   half the size (a dead index dropped), disks and CPU no longer read or blocked inside
   requests, and health-check alerts sent off the check worker.

@@ -2662,4 +2662,17 @@ fixes below each landed as their own commit.
   fell back again. With a loop running, the fallback now publishes its own reading: 793
   requests in the same 8 s, none slow, median 10 ms. After a restart this hit anyone with
   a kiosk or a few open tabs; with sparse traffic it cleared itself.
+- **Inline scripts out of the CSP (rc.2, SEC-14 from the 1.9.1 audit).** `script-src`
+  allowed `'unsafe-inline'` for four small inline scripts (the pre-paint theme switch,
+  two `PORTAL_REFRESH_SECONDS` globals, `PORTAL_SIGNED_IN`) and three `onclick=
+  "this.select()"` on the API-key fields. They became `theme_boot.js`, `data-*` attributes
+  on the consuming script's tag, and `select_on_click.js`; `script-src` is now `'self'`.
+  Checked in Chromium (Playwright) on every public page, all 32 admin GET pages, the
+  visitor sign-in, `/account` and `/search`: no console error, no CSP violation, and each
+  moved behaviour still works - the saved theme applies before paint, the toggle switches
+  and syncs to the account only for a signed-in visitor, the public fragment polls (and
+  not on an opted-out page), `/admin/resources` reloads on its interval, the key fields
+  select on click. The same run finally exercised the uptime strip readout from #P1
+  (keyboard and pointer both show the day from `title`). Proved the check can fail: an
+  injected `<img onerror=...>` was blocked and reported as a `script-src-attr` violation.
 

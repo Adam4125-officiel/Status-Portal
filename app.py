@@ -95,7 +95,12 @@ def set_security_headers(response):
         # endpoint through a request handler, which the no-live-outbound-I/O rule
         # elsewhere exists to avoid.
         "img-src 'self' data: https://image.tmdb.org; "
-        "script-src 'self' 'unsafe-inline'; "
+        # No 'unsafe-inline': every script is a file under static/js, and configuration
+        # reaches it through data-* attributes on its <script> tag (or on the element it
+        # drives), never an inline <script> or an on*= handler -
+        # test_templates_have_no_inline_scripts_or_event_handlers enforces it. With it,
+        # an injected <script> or onerror= would have run despite autoescaping slipping.
+        "script-src 'self'; "
         "connect-src 'self'; "
         "frame-ancestors 'none'; "
         # Not covered by default-src: without these an injected <base> or <form> can
@@ -115,9 +120,9 @@ def set_security_headers(response):
     # includeSubDomains - other services on sibling hostnames are not this app's call.
     if config.FORCE_HTTPS_COOKIES:
         response.headers["Strict-Transport-Security"] = f"max-age={HSTS_MAX_AGE_SECONDS}"
-    # An uploaded SVG can carry a script and the CSP above allows inline script. As an
-    # <img> or favicon it is inert; opened directly it would run on the portal's
-    # origin. sandbox gives it an opaque origin and no scripts, and does not affect
+    # An uploaded SVG can carry a script. As an <img> or favicon it is inert; opened
+    # directly, an inline <script> in it is already blocked by script-src 'self', and
+    # sandbox goes further: an opaque origin and no scripts at all. It does not affect
     # <img> rendering.
     if request.path.startswith("/static/uploads/"):
         response.headers["Content-Security-Policy"] = "sandbox"

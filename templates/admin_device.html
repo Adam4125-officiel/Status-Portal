@@ -31,7 +31,7 @@
   {% if device_api_key %}
     <div class="field">
       <label for="device_api_key">Current key</label>
-      <input type="text" id="device_api_key" name="device_api_key" value="{{ device_api_key }}" readonly onclick="this.select()">
+      <input type="text" id="device_api_key" name="device_api_key" value="{{ device_api_key }}" readonly data-select-on-click>
       <div class="field-hint">
         Enter this on the display. Treat it like a password: the display keeps it in its
         own memory and sends it unencrypted across your network, so only use it on a

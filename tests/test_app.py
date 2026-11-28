@@ -3814,10 +3814,11 @@ def test_pages_with_forms_do_not_auto_reload_but_status_does(client, isolated_db
     (refresh interval 0, no countdown); the status page keeps its refresh."""
     for path in ("/report", "/login", "/no-such-page"):
         body = client.get(path).data.decode()
-        assert "window.PORTAL_REFRESH_SECONDS = 0;" in body, path
+        assert 'data-refresh-seconds="0"' in body, path
         assert "refresh-status" not in body, path
     body = client.get("/").data.decode()
-    assert "window.PORTAL_REFRESH_SECONDS = 0;" not in body
+    assert 'data-refresh-seconds="0"' not in body
+    assert 'data-refresh-seconds="' in body
     assert 'id="refresh-status"' in body
     assert "refresh-countdown" not in body
 

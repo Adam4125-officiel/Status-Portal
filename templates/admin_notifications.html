@@ -119,7 +119,7 @@
   {% if notify_api_key %}
     <div class="field">
       <label for="notify_api_key">Current key</label>
-      <input type="text" id="notify_api_key" name="notify_api_key" value="{{ notify_api_key }}" readonly onclick="this.select()">
+      <input type="text" id="notify_api_key" name="notify_api_key" value="{{ notify_api_key }}" readonly data-select-on-click>
       <div class="field-hint">Give this to the other app's admin settings, not to end users.</div>
     </div>
   {% else %}

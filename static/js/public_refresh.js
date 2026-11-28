@@ -13,7 +13,10 @@
 //  - While the page is in use the poll waits: an element marked data-holds-refresh is on
 //    screen (the confirmation panels), or a text field has focus (a half-typed search).
 (function () {
-  var REFRESH_SECONDS = window.PORTAL_REFRESH_SECONDS;
+  // From its own <script> tag's data-refresh-seconds (public_base.html): no inline
+  // script sets a global any more, since the CSP doesn't allow one.
+  var self = document.querySelector('script[data-refresh-seconds]');
+  var REFRESH_SECONDS = self ? parseInt(self.getAttribute('data-refresh-seconds'), 10) : 0;
   if (!REFRESH_SECONDS) return;
   var region = document.getElementById('live-region');
   if (!region) return;
