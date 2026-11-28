@@ -424,6 +424,45 @@ def test_falls_back_when_the_cached_reading_has_gone_stale(clean_cpu_cache, monk
     assert monitoring._get_cpu_percentages() == [7.0]
 
 
+def test_with_a_loop_running_one_fallback_serves_the_requests_after_it(clean_cpu_cache, monkeypatch):
+    """Found driving the real server: from a cold start under steady traffic every
+    request blocked 0.2 s, for as long as the traffic lasted, because each fallback moved
+    sampled_at and the loop never got a window long enough to publish. The fallback's
+    own reading is now published while a loop runs."""
+    monitoring._CPU_CACHE["max_age"] = 35
+    calls = []
+    monkeypatch.setattr(monitoring.psutil, "cpu_percent",
+                        lambda interval=None, percpu=False: calls.append(interval) or [33.0])
+    for _ in range(5):
+        assert monitoring._get_cpu_percentages() == [33.0]
+    assert calls == [monitoring.CPU_FALLBACK_SAMPLE_SECONDS]  # one blocking sample, not five
+
+
+def test_a_fallback_no_longer_starves_the_loop(clean_cpu_cache, monkeypatch):
+    """The loop's tick right after a fallback still skips publishing (its window is too
+    short), but the cache holds the fallback's reading, so nothing blocks meanwhile and
+    the following tick publishes normally."""
+    monitoring._CPU_CACHE["max_age"] = 35
+    monkeypatch.setattr(monitoring.psutil, "cpu_percent",
+                        lambda interval=None, percpu=False: [12.0] if interval else [64.0])
+    monitoring._get_cpu_percentages()                  # cold: one blocking fallback
+    monitoring._refresh_cpu_cache()                    # tick < 1 s later: skips
+    assert monitoring._published_recently(monitoring._CPU_CACHE["updated_at"])
+    monitoring._CPU_CACHE["sampled_at"] -= monitoring.MIN_CPU_SAMPLE_WINDOW_SECONDS + 1
+    monitoring._refresh_cpu_cache()                    # next tick: publishes its own
+    assert monitoring._CPU_CACHE["per_core"] == [64.0]
+
+
+def test_without_a_loop_a_fallback_reading_is_never_frozen_in_place(clean_cpu_cache, monkeypatch):
+    """No loop means nothing would ever replace a published reading, so the fallback
+    must keep measuring each time instead of publishing."""
+    readings = iter([[10.0], [90.0]])
+    monkeypatch.setattr(monitoring.psutil, "cpu_percent",
+                        lambda interval=None, percpu=False: next(readings))
+    assert monitoring._get_cpu_percentages() == [10.0]
+    assert monitoring._get_cpu_percentages() == [90.0]
+
+
 def test_cpu_cache_refresh_ignores_a_too_short_first_window(clean_cpu_cache, monkeypatch):
     """psutil's first cpu_percent(interval=None) call always answers 0.0 regardless of
     load - publishing it would show an idle CPU on a busy machine."""

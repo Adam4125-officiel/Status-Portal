@@ -128,10 +128,22 @@ def _get_cpu_percentages():
     if _published_recently(_CPU_CACHE["updated_at"]):
         return _CPU_CACHE["per_core"]
     per_core = psutil.cpu_percent(interval=CPU_FALLBACK_SAMPLE_SECONDS, percpu=True) or []
+    now = time.time()
     # That call reset psutil's internal per-call baseline, so tell the background
     # thread its next window starts here - otherwise its next publish would report a
     # reading measured over a truncated, meaningless slice of time.
-    _CPU_CACHE["sampled_at"] = time.time()
+    _CPU_CACHE["sampled_at"] = now
+    # With a loop running, this reading is published too. Without that, steady traffic
+    # starved the loop: every fallback moved sampled_at, so the loop's window was never
+    # the MIN_CPU_SAMPLE_WINDOW_SECONDS it needs to publish, so the cache stayed empty and
+    # every request paid another blocking 0.2 s - measured on a cold start, every single
+    # request for as long as the traffic lasted (docs/HISTORY.md -> "The CPU sample that
+    # never got published"). A 0.2 s sample is a real reading, so it can stand in until
+    # the loop's next one. With no loop (tests, an entry point that never started it)
+    # nothing is published, or that first reading would be frozen in place for good.
+    if _CPU_CACHE["max_age"] is not None:
+        _CPU_CACHE["per_core"] = per_core
+        _CPU_CACHE["updated_at"] = now
     return per_core
 
 

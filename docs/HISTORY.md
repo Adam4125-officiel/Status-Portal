@@ -2652,4 +2652,14 @@ fixes below each landed as their own commit.
   which waitress keeps, so it was still refused there). `serve_waitress.py` now starts
   waitress with `clear_untrusted_proxy_headers=False`; ProxyFix stays the only thing
   that trusts the headers, and only with `PORTAL_BEHIND_PROXY=true`.
+- **The CPU sample that never got published (found while verifying #P1).** Measuring
+  the real server right after a start, every request to a page that takes a resource
+  snapshot (the main page with the high-load badge on, the Server tab, the kiosk) took
+  ~212 ms, for as long as requests kept coming - 36 of 36 slow over 8 s, median 223 ms,
+  reproduced on the untouched 2.0.0 code. The 0.2 s blocking fallback moved
+  `_CPU_CACHE["sampled_at"]` each time, so the loop's next window was always shorter than
+  the second it needs before it publishes, the cache stayed empty and the next request
+  fell back again. With a loop running, the fallback now publishes its own reading: 793
+  requests in the same 8 s, none slow, median 10 ms. After a restart this hit anyone with
+  a kiosk or a few open tabs; with sparse traffic it cleared itself.
 

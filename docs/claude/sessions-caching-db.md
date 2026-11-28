@@ -156,7 +156,12 @@
   cache went stale (a dead thread must show a fresh number, not a frozen one).
   psutil's *first* `interval=None` call always answers 0.0, which is why
   `_refresh_cpu_cache()` won't publish a window shorter than
-  `MIN_CPU_SAMPLE_WINDOW_SECONDS`.
+  `MIN_CPU_SAMPLE_WINDOW_SECONDS`. **With a loop running, the blocking fallback publishes
+  its own reading.** It has to move `sampled_at` (it reset psutil's baseline), and before
+  it published, steady traffic kept moving it, so the loop never got a long enough window
+  and every request blocked 0.2 s for as long as the traffic lasted (`docs/HISTORY.md` →
+  "The CPU sample that never got published"). With no loop it must not publish, or its
+  first reading would be frozen for good.
 - **HTML gets one of three `Cache-Control` values, all from `_apply_cache_policy()`**
   (called by `set_security_headers`, so it runs last and wins):
   - `/admin`, `/account`, `/search`, `/login`, `/report` (`_NEVER_CACHED_PATHS`):
