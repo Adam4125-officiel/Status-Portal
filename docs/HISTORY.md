@@ -2681,4 +2681,11 @@ fixes below each landed as their own commit.
   `_check_and_record_service()` logs `service '...' was deleted during its check; result
   discarded` at INFO. Reproduced in a test by deleting the service inside a mocked check;
   any other `IntegrityError` still logs as an error.
+- **Test runs creating files in `instance/` (rc.2).** Checking the repository after a run
+  found an empty `instance/portal.db` and an `instance/secret_key`. The key was old
+  behaviour (importing `config` writes one when `PORTAL_SECRET_KEY` is unset); the empty
+  database came from #P4: alert threads from tests that don't stub notifications ran
+  `notify()` after `isolated_db` had restored `db.DB_PATH` to the real default, and a
+  settings read created the file. `conftest.py` now sets a key and a throwaway default
+  path before importing anything; two full runs left no `instance/` behind.
 

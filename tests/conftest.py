@@ -1,17 +1,31 @@
+import os
+import tempfile
 import threading
 
 import pytest
 
-import admin_search as admin_search_module
-import app as app_module
-import db
-import health as health_module
-import integrations as integrations_module
-import media_search as media_search_module
-import monitoring as monitoring_module
-import scheduler as scheduler_module
-import updater as updater_module
-import user_notify as user_notify_module
+# Nothing a test run does may land in the repository's own instance/ - on a developer's
+# machine that is their real portal. Two things used to:
+#  * config.py writes instance/secret_key on import when PORTAL_SECRET_KEY is unset, so a
+#    fixed key is set before anything imports config (the test of that code sets its own);
+#  * a thread still running when its test ends - a notify_async() alert, say - reads
+#    db.DB_PATH after isolated_db has restored it. The "restored" value is now this
+#    throwaway file, never instance/portal.db.
+os.environ.setdefault("PORTAL_SECRET_KEY", "test-suite-secret-key")
+
+import db  # noqa: E402
+
+db.DB_PATH = os.path.join(tempfile.mkdtemp(prefix="status-portal-tests-"), "stray.db")
+
+import admin_search as admin_search_module  # noqa: E402
+import app as app_module  # noqa: E402
+import health as health_module  # noqa: E402
+import integrations as integrations_module  # noqa: E402
+import media_search as media_search_module  # noqa: E402
+import monitoring as monitoring_module  # noqa: E402
+import scheduler as scheduler_module  # noqa: E402
+import updater as updater_module  # noqa: E402
+import user_notify as user_notify_module  # noqa: E402
 
 
 def _reset_module_state():
