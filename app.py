@@ -77,6 +77,9 @@ if config.BEHIND_PROXY:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 
+HSTS_MAX_AGE_SECONDS = 180 * 24 * 3600
+
+
 @app.after_request
 def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -106,6 +109,12 @@ def set_security_headers(response):
         "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     )
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    # HSTS only once the admin has said this is served over HTTPS (the same switch that
+    # marks the session cookie Secure): sent on a plain-HTTP LAN install it would make
+    # browsers refuse that install's http:// address for six months. No
+    # includeSubDomains - other services on sibling hostnames are not this app's call.
+    if config.FORCE_HTTPS_COOKIES:
+        response.headers["Strict-Transport-Security"] = f"max-age={HSTS_MAX_AGE_SECONDS}"
     # An uploaded SVG can carry a script and the CSP above allows inline script. As an
     # <img> or favicon it is inert; opened directly it would run on the portal's
     # origin. sandbox gives it an opaque origin and no scripts, and does not affect
@@ -756,6 +765,13 @@ def login_required(f):
             return redirect(url_for("admin_login", next=request.path))
         return f(*args, **kwargs)
     return wrapper
+
+
+# The shortest admin password the first-run form and the password change accept. Was 6.
+# Existing passwords are never re-checked against it; it applies when one is set.
+MIN_ADMIN_PASSWORD_LENGTH = 12
+# For the forms' minlength and hint, so the number lives in one place.
+app.jinja_env.globals["min_admin_password_length"] = MIN_ADMIN_PASSWORD_LENGTH
 
 
 def is_first_run():

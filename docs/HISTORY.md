@@ -2602,4 +2602,7 @@ fixes below each landed as their own commit.
   (With 2FA off, a cookie alone still reaches the step-up actions - `_require_totp()`
   lets them through by design; the Security page's "turn on 2FA" finding is the answer
   to that, not a password prompt on every action.)
+- **Password floor and HSTS (#S9, #S11).** New admin passwords need 12 characters
+  (was 6); an existing one keeps working. `Strict-Transport-Security` is now sent when
+  `PORTAL_FORCE_HTTPS_COOKIES=true`, and only then.
 

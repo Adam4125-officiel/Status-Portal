@@ -85,7 +85,7 @@ def test_announcement_has_no_per_user_discord_preference(isolated_db):
 # Admin routes
 # ---------------------------------------------------------------------------
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def test_creating_with_no_channels_checked_behaves_as_before(client):
@@ -210,7 +210,7 @@ def test_an_expired_announcement_stops_being_public(isolated_db):
 def test_the_admin_list_still_shows_every_announcement(client, isolated_db):
     """It is the only page that can edit a scheduled or expired one, so filtering there
     would strand them with no way back."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_announcement({"title": "Later", "message": "m", "starts_at": "2099-01-01T00:00"})
     db.create_announcement({"title": "Over", "message": "m", "ends_at": "2000-01-01T00:00"})
     db.create_announcement({"title": "Live", "message": "m"})
@@ -232,7 +232,7 @@ def test_expiry_is_decided_at_read_time_with_no_background_job(isolated_db):
 
 
 def test_a_window_that_can_never_open_is_refused(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/announcements/new",
                        data={"title": "Backwards", "message": "m",
                              "starts_at": "2026-06-01T10:00", "ends_at": "2026-06-01T09:00"},
@@ -245,7 +245,7 @@ def test_a_rejected_new_announcement_still_reads_as_new_and_keeps_what_was_typed
         client, isolated_db):
     """`announcement` carries the field values on a rejected submit, so nothing typed is
     lost - which is why the page's identity has to come from something else."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.post("/admin/announcements/new",
                        data={"title": "Kept text", "message": "m",
                              "starts_at": "2026-06-01T10:00", "ends_at": "2026-06-01T09:00"},
@@ -259,7 +259,7 @@ def test_sending_a_scheduled_announcement_is_refused(client, isolated_db, monkey
     sent = []
     monkeypatch.setattr(user_notify, "notify_service_subscribers",
                         lambda *a, **k: sent.append(a) or 1)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("user_notifications_enabled", "1")
     aid = db.create_announcement({"title": "Later", "message": "m", "starts_at": "2099-01-01T00:00"})
 
@@ -276,7 +276,7 @@ def test_sending_an_expired_announcement_is_refused(client, isolated_db, monkeyp
     sent = []
     monkeypatch.setattr(user_notify, "notify_service_subscribers",
                         lambda *a, **k: sent.append(a) or 1)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("user_notifications_enabled", "1")
     aid = db.create_announcement({"title": "Over", "message": "m", "ends_at": "2000-01-01T00:00"})
 
@@ -292,7 +292,7 @@ def test_a_currently_showing_announcement_still_sends(client, isolated_db, monke
     sent = []
     monkeypatch.setattr(user_notify, "notify_service_subscribers",
                         lambda *a, **k: sent.append(a) or 3)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("user_notifications_enabled", "1")
     aid = db.create_announcement({"title": "Now", "message": "m",
                                    "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00"})
@@ -365,7 +365,7 @@ def test_window_timestamps_are_marked_as_utc_for_the_browser(client, isolated_db
     time by the viewer's own offset. Invisible on a UTC machine, which is exactly where
     this was nearly missed; confirmed in a real browser set to Europe/Paris, where
     00:00 UTC must render as 01:00 GMT+1 rather than 00:00."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_announcement({"title": "Windowed", "message": "m",
                              "starts_at": "2099-01-01T00:00", "ends_at": "2099-02-01T00:00"})
 
@@ -384,7 +384,7 @@ def test_the_window_fields_have_now_buttons_and_dont_prefill(client, isolated_db
     case, so pre-filling on load would silently give every new announcement an expiry
     nobody asked for. The script fills a field on first focus instead, which is the same
     convenience at the moment the admin actually reaches for it."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/announcements/new").get_data(as_text=True)
 
     assert 'id="starts_at_now"' in body and 'id="ends_at_now"' in body

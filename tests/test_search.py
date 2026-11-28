@@ -815,7 +815,7 @@ def test_the_search_page_says_how_a_source_failed_not_just_that_it_did(visitor, 
 
 
 def test_the_diagnose_button_only_appears_for_seerr(client, isolated_db):
-    _admin = client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    _admin = client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_integration({"name": "Radarr", "kind": "arr", "base_url": "http://x",
                             "api_key": "k", "enabled": 1})
     assert b"Diagnose search" not in client.get("/admin/integrations").data
@@ -825,7 +825,7 @@ def test_the_diagnose_button_only_appears_for_seerr(client, isolated_db):
 
 
 def test_diagnosing_a_non_seerr_integration_is_refused(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     iid = db.create_integration({"name": "Radarr", "kind": "arr", "base_url": "http://x",
                                   "api_key": "k", "enabled": 1})
     resp = client.post(f"/admin/integrations/{iid}/diagnose", follow_redirects=True)
@@ -956,7 +956,7 @@ def test_the_configure_page_shows_seasons_to_a_plain_visitor(visitor, stub):
 
 def test_the_configure_page_shows_admin_fields_when_also_admin_logged_in(visitor, stub):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     route("/api/v1/movie/1", {"title": "X", "releaseDate": "2020-01-01"})
     route("/api/v1/service/radarr", [{"id": 0, "name": "Radarr", "isDefault": True}])
     route("/api/v1/service/radarr/0", {
@@ -994,7 +994,7 @@ def test_a_plain_visitors_post_cannot_smuggle_in_admin_only_fields(visitor, stub
 
 def test_an_admin_signed_in_visitors_post_honours_admin_fields(visitor, stub, monkeypatch):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sent = {}
     monkeypatch.setattr(integrations, "request_via_seerr",
                         lambda url, key, mt, tid, uid=None, seasons=None, root_folder=None,
@@ -1167,7 +1167,7 @@ def test_a_unicode_or_absurd_season_number_is_refused_not_a_500(visitor, stub, m
 @pytest.mark.parametrize("field", [{"profile_id": "²"}, {"tags": ["1", "²"]}, {"profile_id": "-3"}])
 def test_a_mangled_admin_request_field_is_refused_not_a_500(visitor, stub, monkeypatch, field):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     calls = []
     monkeypatch.setattr(integrations, "request_via_seerr", lambda *a, **k: calls.append(a))
     resp = visitor.post("/search/request", data={"media_type": "movie", "tmdb_id": "1", **field},
@@ -1179,7 +1179,7 @@ def test_a_mangled_admin_request_field_is_refused_not_a_500(visitor, stub, monke
 
 def test_valid_admin_request_fields_still_go_through_unchanged(visitor, stub, monkeypatch):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sent = {}
     monkeypatch.setattr(integrations, "request_via_seerr",
                         lambda url, key, mt, tid, uid=None, seasons=None, root_folder=None,

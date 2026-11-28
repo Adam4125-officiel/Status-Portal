@@ -64,7 +64,7 @@ def test_the_public_page_no_longer_offers_the_kiosk_link(client):
 
 
 def test_the_admin_setting_links_to_the_kiosk_only_when_it_is_on(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     assert b'href="/kiosk"' not in client.get("/admin/settings").data
     _enable()
     assert b'href="/kiosk"' in client.get("/admin/settings").data
@@ -199,7 +199,7 @@ def test_the_fragment_carries_the_rotation_interval(client):
 # The admin settings form
 # ---------------------------------------------------------------------------
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def test_settings_form_saves_every_kiosk_field(client):

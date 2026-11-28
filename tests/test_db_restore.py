@@ -55,7 +55,7 @@ def _upload(client, data, filename="backup.zip", **extra):
 
 @pytest.fixture
 def admin(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     return client
 
 
@@ -308,8 +308,8 @@ def test_a_restore_keeps_the_current_admin_session_epoch(admin, tmp_path, no_res
     cookie revoked since it was taken - so the live epoch is carried over."""
     backup = _zip_of("portal.db", _valid_backup_bytes(tmp_path, "restored"))
     stolen = admin.get_cookie("session").value
-    admin.post("/admin/settings", data={"current_password": "testpass123",
-                                         "new_password": "changed456", "confirm_password": "changed456"})
+    admin.post("/admin/settings", data={"current_password": "testpass1234",
+                                         "new_password": "changed45678", "confirm_password": "changed45678"})
     epoch = db.get_setting(app_module.ADMIN_SESSION_EPOCH_SETTING)
     assert epoch
 

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def test_admin_menu_is_a_details_with_current_page_and_badge_total(client):

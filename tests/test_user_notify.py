@@ -236,7 +236,7 @@ def test_seerr_email_suppression_does_not_touch_non_seerr_events(enabled, monkey
 
 
 def test_admin_notification_defaults_route_saves_and_flags_forward_only(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/notifications/users/defaults",
                        data={"notify_email_reports": "on", "notify_discord_reports": "on"},
                        follow_redirects=True)
@@ -248,7 +248,7 @@ def test_admin_notification_defaults_route_saves_and_flags_forward_only(client):
 def test_admin_notification_override_route_applies_to_everyone(client):
     db.set_user_preferences("a", notify_email_maintenance=False)
     db.set_user_preferences("b", notify_email_maintenance=False)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/notifications/users/defaults",
                data={"notify_email_maintenance": "on"})
     client.post("/admin/notifications/users/override", data={"field": "notify_email_maintenance"})
@@ -257,7 +257,7 @@ def test_admin_notification_override_route_applies_to_everyone(client):
 
 
 def test_admin_notification_override_route_rejects_a_bad_field(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/notifications/users/override",
                        data={"field": "notify_email"}, follow_redirects=True)
     assert b"Unknown setting" in resp.data
@@ -268,14 +268,14 @@ def test_admin_notification_override_route_rejects_a_bad_field(client):
 # /api/notify/admin and /api/notify/user, and the admin key that guards them.
 # ---------------------------------------------------------------------------
 def test_notifications_page_shows_no_key_until_one_is_generated(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/notifications")
     assert b"No key generated yet" in resp.data
     assert b"Generate key" in resp.data
 
 
 def test_regenerating_the_api_key_changes_it_and_invalidates_the_old_one(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/notifications/api-key/regenerate")
     first = db.get_setting(app_module.NOTIFY_API_KEY_SETTING, "")
     assert first
@@ -674,7 +674,7 @@ def test_admin_test_discord_route_reports_the_real_failure(client, monkeypatch):
     db.set_user_preferences("u1", notify_discord_id="123")
     monkeypatch.setattr(discord_bot, "send_dm",
                         lambda uid, text: (False, "The Discord bot isn't connected."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/test/discord", follow_redirects=True)
     assert b"Discord bot isn&#39;t connected" in resp.data or b"isn't connected" in resp.data
 
@@ -683,14 +683,14 @@ def test_admin_test_email_route_succeeds(client, monkeypatch):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
     monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/test/email", follow_redirects=True)
     assert resp.status_code == 200
     assert db.notification_queue_summary()["pending"] == 0  # never queued - sent inline
 
 
 def test_admin_test_route_404s_for_an_unknown_user(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/nope/test/email", follow_redirects=True)
     assert resp.status_code == 200  # redirects to admin_users with a flash, not a 404
     assert b"No such user" in resp.data
@@ -705,7 +705,7 @@ def test_admin_message_route_sends_by_email(client, monkeypatch):
     sent = []
     monkeypatch.setattr(notifications, "send_email",
                         lambda s, b, recipients=None: sent.append((s, b, recipients)) or True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "email", "body": "Your report is being looked at."},
                        follow_redirects=True)
@@ -721,7 +721,7 @@ def test_admin_message_route_ignores_the_recipients_own_preferences(client, monk
                             notify_email_reports=False, notify_email_requests=False,
                             notify_email_maintenance=False)
     monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "email", "body": "Hi there"}, follow_redirects=True)
     assert b"Message sent" in resp.data
@@ -729,7 +729,7 @@ def test_admin_message_route_ignores_the_recipients_own_preferences(client, monk
 
 def test_admin_message_route_reports_no_contact_detail(client):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "discord", "body": "Hi there"}, follow_redirects=True)
     assert b"no Discord ID on file" in resp.data
@@ -738,7 +738,7 @@ def test_admin_message_route_reports_no_contact_detail(client):
 def test_admin_message_route_rejects_an_empty_body(client):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "email", "body": "   "}, follow_redirects=True)
     assert b"Message can&#39;t be empty" in resp.data or b"Message can't be empty" in resp.data
@@ -747,14 +747,14 @@ def test_admin_message_route_rejects_an_empty_body(client):
 def test_admin_message_route_rejects_an_unknown_channel(client):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "sms", "body": "hi"}, follow_redirects=True)
     assert b"Choose a channel" in resp.data
 
 
 def test_admin_message_route_404s_for_an_unknown_user(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/nope/message",
                        data={"channel": "email", "body": "hi"}, follow_redirects=True)
     assert b"No such user" in resp.data
@@ -765,7 +765,7 @@ def test_admin_message_route_keeps_no_history(client, monkeypatch):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
     monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/users/u1/message", data={"channel": "email", "body": "hi"})
     assert db.notification_queue_summary() == {"pending": 0, "sent": 0, "failed": 0}
 
@@ -875,7 +875,7 @@ def test_an_admin_reply_queues_a_notification(client, monkeypatch):
     db.set_setting("user_notifications_enabled", "1")
     rid = db.create_problem_report("Something is broken", reporter_user="adam",
                                     reporter_user_id="u1")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post(f"/admin/reports/{rid}/reply", data={"reply": "Looking into it"})
     queued = db.pending_notifications()
     assert len(queued) == 1
@@ -885,7 +885,7 @@ def test_an_admin_reply_queues_a_notification(client, monkeypatch):
 def test_turning_a_report_into_an_incident_queues_one_too(client):
     db.set_setting("user_notifications_enabled", "1")
     rid = db.create_problem_report("Broken", reporter_user="adam", reporter_user_id="u1")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post(f"/admin/reports/{rid}/create-incident")
     assert db.pending_notifications()[0]["event"] == "report_incident"
 
@@ -895,7 +895,7 @@ def test_an_anonymous_report_queues_nothing(client):
     refuses a blank id rather than creating an undeliverable row."""
     db.set_setting("user_notifications_enabled", "1")
     rid = db.create_problem_report("Broken")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post(f"/admin/reports/{rid}/reply", data={"reply": "Hello?"})
     assert db.pending_notifications() == []
 
@@ -1107,7 +1107,7 @@ def test_the_admin_page_never_lists_recipients(client):
     db.set_setting("user_notifications_enabled", "1")
     db.set_user_preferences("u1", notify_email="private@example.invalid")
     user_notify.notify_user("u1", "report_reply", "A subject", "Body")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/notifications/users").data
     assert b"A subject" in body
     assert b"private@example.invalid" not in body
@@ -1213,7 +1213,7 @@ def test_the_admin_can_set_a_users_contact_details(client, isolated_db, monkeypa
     monkeypatch.setattr(integrations, "push_seerr_contact",
                         lambda url, key, uid, email=None, discord_id=None:
                         pushed.append(email) or True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/users/u1/contact",
                  data={"notify_email": "set-by-admin@x", "notify_discord_id": ""},
                  follow_redirects=True)
@@ -1222,7 +1222,7 @@ def test_the_admin_can_set_a_users_contact_details(client, isolated_db, monkeypa
 
 
 def test_the_admin_contact_column_only_shows_when_notifications_are_on(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     assert b"Contact (from Seerr)" not in client.get("/admin/users").data
     db.set_setting("user_notifications_enabled", "1")
@@ -1230,7 +1230,7 @@ def test_the_admin_contact_column_only_shows_when_notifications_are_on(client, i
 
 
 def test_a_username_in_the_admin_list_links_to_their_account_view(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     resp = client.get("/admin/users")
     assert b'href="/admin/users/u1/account"' in resp.data
@@ -1242,7 +1242,7 @@ def test_a_username_in_the_admin_list_links_to_their_account_view(client, isolat
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def admin(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     return client
 
 

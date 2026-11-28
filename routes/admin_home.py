@@ -19,6 +19,7 @@ import twofactor
 import updater
 import version_checks
 from app import (
+    MIN_ADMIN_PASSWORD_LENGTH,
     _check_and_process_password_reset_flag,
     _end_admin_session,
     _first_run_setup_allowed,
@@ -109,8 +110,8 @@ def admin_login():
                 _logger.warning("Refused first-run admin password setup from %s", request.remote_addr)
                 flash("For safety, the admin password can only be set for the first time "
                       "from this machine or your local network.", "error")
-            elif len(password) < 6:
-                flash("Password must be at least 6 characters.", "error")
+            elif len(password) < MIN_ADMIN_PASSWORD_LENGTH:
+                flash(f"Password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters.", "error")
             elif password != confirm:
                 flash("Passwords do not match.", "error")
             else:

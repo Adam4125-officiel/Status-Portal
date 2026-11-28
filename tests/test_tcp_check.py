@@ -28,7 +28,7 @@ def closed_port():
 
 
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def test_tcp_check_open_port_is_operational(listening_port):

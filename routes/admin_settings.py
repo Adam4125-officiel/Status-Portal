@@ -51,6 +51,7 @@ from app import (
     KIOSK_VIEW_LABELS,
     LOGO_ALLOWED_EXTENSIONS,
     MAX_SESSION_TIMEOUT_HOURS,
+    MIN_ADMIN_PASSWORD_LENGTH,
     NOTIFY_API_KEY_SETTING,
     PUBLIC_SECTIONS,
     SERVICE_DEFAULT_FIELDS,
@@ -93,8 +94,8 @@ def _change_admin_password(redirect_endpoint):
     elif not check_password_hash(stored, current):
         _register_step_up_failure()
         flash("Current password is incorrect.", "error")
-    elif len(new) < 6:
-        flash("New password must be at least 6 characters.", "error")
+    elif len(new) < MIN_ADMIN_PASSWORD_LENGTH:
+        flash(f"New password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters.", "error")
     elif new != confirm:
         flash("Passwords do not match.", "error")
     else:

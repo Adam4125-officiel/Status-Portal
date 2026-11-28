@@ -167,7 +167,12 @@
 - **`set_security_headers` also sets `base-uri 'self'`, `form-action 'self'` and
   `object-src 'none'`** (not covered by `default-src`), `Permissions-Policy` and
   `Cross-Origin-Opener-Policy: same-origin`. A form posting to another site would now be
-  blocked by the browser; none does today.
+  blocked by the browser; none does today. **`Strict-Transport-Security` is sent only
+  when `PORTAL_FORCE_HTTPS_COOKIES=true`** (180 days, no `includeSubDomains`): on a
+  plain-HTTP LAN install it would make browsers refuse that install's `http://` address.
+- **New admin passwords need `app.MIN_ADMIN_PASSWORD_LENGTH` (12) characters**, on
+  first-run setup and the password change; existing passwords are never re-checked.
+  The forms read the number from the `min_admin_password_length` Jinja global.
 - **`SEND_FILE_MAX_AGE_DEFAULT` is 30 days, which is only safe because `asset_url()`
   cache-busts every CSS/JS URL.** If you ever add a static reference that bypasses
   `asset_url()` (or `site_logo_version`), it will be cached for a month. The DB backup

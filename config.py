@@ -150,7 +150,8 @@ BEHIND_PROXY = os.environ.get("PORTAL_BEHIND_PROXY", "false").lower() == "true"
 
 # Set to true once this is served over HTTPS (directly or via a TLS-terminating
 # reverse proxy) to mark the session cookie Secure - browsers then refuse to send it
-# over plain HTTP. Leave false for plain-HTTP LAN/Tailscale-only setups.
+# over plain HTTP - and to send Strict-Transport-Security (app.set_security_headers).
+# Leave false for plain-HTTP LAN/Tailscale-only setups.
 FORCE_HTTPS_COOKIES = os.environ.get("PORTAL_FORCE_HTTPS_COOKIES", "false").lower() == "true"
 
 # Optional outbound notifications (see notifications.py) - both blank by default
