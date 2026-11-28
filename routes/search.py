@@ -14,7 +14,7 @@ from app import app, current_user, user_login_required
 # Unified search (signed-in visitors only)
 # ---------------------------------------------------------------------------
 # The search rate limit and concurrency cap live in media_search.outbound_call(): per
-# person (the Jellyfin user id), not process-global like the login and report limiters,
+# person (the Jellyfin user id), not per client address like the login and report limiters,
 # and server-side rather than in the session cookie, where replaying an old cookie
 # reset it.
 # Typing "dune" shouldn't search TMDB for "d". Enforced on both sides: the client to

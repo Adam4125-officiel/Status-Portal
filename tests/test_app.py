@@ -22,6 +22,19 @@ import twofactor
 import updater
 
 
+def _admin_login_locked(remote_addr="127.0.0.1"):
+    """Whether the admin password step is locked for this client. The lockout is per
+    client now, so the check needs a request (the test client's default address is
+    127.0.0.1)."""
+    with app_module.app.test_request_context(environ_base={"REMOTE_ADDR": remote_addr}):
+        return app_module._login_locked()
+
+
+def _visitor_login_locked(remote_addr="127.0.0.1"):
+    with app_module.app.test_request_context(environ_base={"REMOTE_ADDR": remote_addr}):
+        return app_module._user_login_locked()
+
+
 def db_all_incident_ids():
     """Every incident id currently in the DB, newest first - stands in for "the
     ids the page is currently displaying" in the /api/incidents/more tests."""
@@ -592,16 +605,16 @@ def test_admin_2fa_disable_requires_correct_code(client):
     assert twofactor.is_enabled() is False
 
 
-def test_admin_2fa_disable_wrong_codes_share_the_login_lockout(client):
+def test_admin_2fa_disable_wrong_codes_share_the_step_up_lockout(client):
     """With a stolen session cookie this form used to be an unthrottled guessing
-    loop. Wrong codes now fill the same _login_state counter as the login page, and
-    once locked even the right code is refused."""
+    loop. Wrong codes now fill the same step-up budget as the login page's code step,
+    and once locked even the right code is refused."""
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
     secret = _enable_totp_directly()
 
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/2fa/disable", data={"totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
 
     resp = client.post("/admin/2fa/disable",
                         data={"totp_code": pyotp.TOTP(secret).now()}, follow_redirects=True)
@@ -613,11 +626,11 @@ def test_admin_2fa_disable_success_resets_the_lockout_counter(client):
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
     secret = _enable_totp_directly()
     client.post("/admin/2fa/disable", data={"totp_code": "000000"})
-    assert app_module._login_state["failures"] == 1
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 1
 
     client.post("/admin/2fa/disable", data={"totp_code": pyotp.TOTP(secret).now()})
     assert twofactor.is_enabled() is False
-    assert app_module._login_state["failures"] == 0
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 0
 
 
 def test_a_totp_code_used_to_log_in_also_works_for_an_immediate_step_up(client, monkeypatch):
@@ -686,19 +699,19 @@ def test_admin_host_control_step_up_2fa_allows_with_correct_code(client, monkeyp
     assert calls == ["restart"]
 
 
-def test_require_totp_step_up_shares_the_login_lockout_counter(client, monkeypatch):
-    """_require_totp() must throttle against the same _login_state counter the
-    login page's own TOTP step uses, not accept unlimited guesses against a
-    stolen/replayed session cookie."""
+def test_require_totp_step_up_shares_the_login_code_step_budget(client, monkeypatch):
+    """_require_totp() must throttle against the same step-up budget the login page's
+    own TOTP step uses, not accept unlimited guesses against a stolen/replayed session
+    cookie."""
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, "Host restart command sent."))
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
     _enable_totp_directly()
 
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
     assert calls == []
 
     resp = client.post("/admin/resources/host-control",
@@ -707,34 +720,68 @@ def test_require_totp_step_up_shares_the_login_lockout_counter(client, monkeypat
     assert calls == []
 
 
-def test_require_totp_lockout_also_blocks_the_login_page_and_vice_versa(client, monkeypatch):
-    """Deliberate shared-identity behavior (not a bug): the step-up gate and the
-    login page's TOTP step protect the same admin, so filling one lockout counter
-    locks both entry points. _login_state is process-global (not session-scoped),
-    so a second, separate client can fill it independently of the first."""
+def test_wrong_step_up_codes_lock_the_login_code_step_but_not_the_password_step(
+        client, monkeypatch):
+    """The step-up gate and the login page's code step guard the same admin identity
+    with one budget, so wrong step-up codes lock the code step too. The password step
+    is a separate, per-client budget: a cookie thief guessing codes does not lock the
+    admin out of typing their password."""
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: (True, "Host restart command sent."))
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
     secret = _enable_totp_directly()
-
-    # Direction 1: wrong step-up attempts lock the login page too.
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
 
     other_client = app_module.app.test_client()
     resp = other_client.post("/admin/login", data={"password": "testpass123"}, follow_redirects=True)
-    assert b"Too many failed attempts" in resp.data
+    assert b"Too many failed attempts" not in resp.data  # the password step answers
+    resp = other_client.post("/admin/login", data={"totp_code": pyotp.TOTP(secret).now()},
+                             follow_redirects=True)
+    assert b"Too many failed attempts" in resp.data       # the code step is locked
 
-    # Direction 2: wrong login-page attempts (from a different client - the counter
-    # is global, not session-scoped) lock step-up too, even with a valid code.
-    app_module._register_login_success()
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
-        other_client.post("/admin/login", data={"password": "wrong"})
-    assert app_module._login_locked() is True
-    resp = client.post("/admin/resources/host-control",
-                        data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()}, follow_redirects=True)
-    assert b"Too many incorrect attempts" in resp.data
+
+def test_a_stranger_guessing_passwords_cannot_lock_the_admin_out(client, monkeypatch):
+    """The audit's #S2: the login lockout used to be one process-wide counter, so five
+    wrong passwords from anyone locked the admin's own login - and their 2FA step-ups -
+    for five minutes, as often as the stranger liked. Now it is per client."""
+    calls = []
+    monkeypatch.setattr(app_module.monitoring, "control_host",
+                         lambda action: calls.append(action) or (True, "Host restart command sent."))
+    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    secret = _enable_totp_directly()
+
+    stranger = app_module.app.test_client()
+    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD + 3):
+        stranger.post("/admin/login", data={"password": "wrong"},
+                      environ_base={"REMOTE_ADDR": "198.51.100.7"})
+    resp = stranger.post("/admin/login", data={"password": "testpass123"}, follow_redirects=True,
+                         environ_base={"REMOTE_ADDR": "198.51.100.7"})
+    assert b"Too many failed attempts" in resp.data  # the stranger is locked out...
+
+    admin = app_module.app.test_client()
+    resp = admin.post("/admin/login", data={"password": "testpass123"},
+                      environ_base={"REMOTE_ADDR": "192.0.2.10"})
+    assert b"Too many failed attempts" not in resp.data  # ...the admin is not
+    client.post("/admin/resources/host-control",
+                data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()})
+    assert calls == ["restart"]  # and step-ups still work
+
+
+def test_the_global_login_backstop_still_catches_a_spread_out_guessing_run(client):
+    """Per-client budgets alone would let a guesser with many addresses try forever;
+    every client's failures together still lock the login once they reach the global
+    threshold."""
+    _login_admin(client)
+    stranger = app_module.app.test_client()
+    for n in range(app_module.LOGIN_GLOBAL_LOCKOUT_THRESHOLD):
+        stranger.post("/admin/login", data={"password": "wrong"},
+                      environ_base={"REMOTE_ADDR": f"198.51.100.{n + 1}"})
+    resp = app_module.app.test_client().post(
+        "/admin/login", data={"password": "testpass123"}, follow_redirects=True,
+        environ_base={"REMOTE_ADDR": "192.0.2.10"})
+    assert b"Too many failed attempts" in resp.data
 
 
 def test_require_totp_success_resets_the_lockout_counter(client, monkeypatch):
@@ -744,12 +791,12 @@ def test_require_totp_success_resets_the_lockout_counter(client, monkeypatch):
     secret = _enable_totp_directly()
 
     client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_state["failures"] == 1
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 1
 
     resp = client.post("/admin/resources/host-control",
                         data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()})
     assert resp.status_code == 302
-    assert app_module._login_state["failures"] == 0
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 0
 
 
 def test_admin_2fa_reset_flag_file(client, monkeypatch, tmp_path):
@@ -1597,8 +1644,6 @@ def test_report_problem_post_creates_report_and_notifies(client, monkeypatch):
     sid = db.list_services()[0]["id"]
 
     client.get(f"/report?service_id={sid}")  # sets the anti-spam timing session value
-    app_module._report_state["window_start"] = 0.0
-    app_module._report_state["count"] = 0
     with client.session_transaction() as sess:
         sess["report_form_rendered_at"] = time.time() - 10
 
@@ -1633,8 +1678,9 @@ def test_report_problem_rejects_too_fast_submission(client):
 
 
 def test_report_problem_rate_limit(client, monkeypatch):
-    monkeypatch.setattr(app_module, "_report_state", {"count": 0, "window_start": time.time()})
-    monkeypatch.setattr(app_module, "REPORT_RATE_LIMIT", 2)
+    monkeypatch.setattr(app_module, "_report_throttle",
+                        app_module.throttle.Limiter(2, app_module.REPORT_RATE_WINDOW_SECONDS,
+                                                    global_limit=100))
     for n in range(2):
         with client.session_transaction() as sess:
             sess["report_form_rendered_at"] = time.time() - 10
@@ -3816,8 +3862,7 @@ def test_expired_session_on_a_post_redirects_to_login_rather_than_failing_csrf(i
     reads as "your session expired" instead of a bare 400 - the CSRF token lives in
     the very session being cleared."""
     monkeypatch.setitem(app_module.app.config, "TESTING", False)
-    monkeypatch.setitem(app_module._login_state, "failures", 0)
-    monkeypatch.setitem(app_module._login_state, "locked_until", 0.0)
+    app_module._login_throttle.reset()
     with app_module.app.test_client() as c:
         token = _extract_csrf_token(c.get("/admin/login").data)
         c.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123",
@@ -4333,7 +4378,7 @@ def test_an_outage_does_not_count_towards_the_lockout(client, user_auth, monkeyp
     _auth_returns(monkeypatch, {"ok": False, "reason": "unreachable", "error": "refused"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD + 2):
         client.post("/login", data={"username": "adam", "password": "pw"})
-    assert app_module._user_login_locked() is False
+    assert _visitor_login_locked() is False
     assert _sign_in(client, monkeypatch).status_code == 302
 
 
@@ -4341,7 +4386,7 @@ def test_repeated_wrong_passwords_trigger_a_lockout(client, user_auth, monkeypat
     _auth_returns(monkeypatch, {"ok": False, "reason": "invalid"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD):
         client.post("/login", data={"username": "adam", "password": "no"})
-    assert app_module._user_login_locked() is True
+    assert _visitor_login_locked() is True
     resp = client.post("/login", data={"username": "adam", "password": "no"},
                        follow_redirects=True)
     assert "Too many failed sign-ins" in resp.data.decode()
@@ -4352,8 +4397,8 @@ def test_the_visitor_lockout_does_not_lock_the_admin_out(client, user_auth, monk
     _auth_returns(monkeypatch, {"ok": False, "reason": "invalid"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD + 1):
         client.post("/login", data={"username": "adam", "password": "no"})
-    assert app_module._user_login_locked() is True
-    assert app_module._login_locked() is False
+    assert _visitor_login_locked() is True
+    assert _admin_login_locked() is False
     _login(client)
     assert client.get("/admin/services").status_code == 200
 
@@ -4362,8 +4407,8 @@ def test_the_admin_lockout_does_not_lock_visitors_out(client, user_auth, monkeyp
     db.set_setting("admin_password_hash", generate_password_hash("realpassword"))
     for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
         client.post("/admin/login", data={"password": "wrong"})
-    assert app_module._login_locked() is True
-    assert app_module._user_login_locked() is False
+    assert _admin_login_locked() is True
+    assert _visitor_login_locked() is False
     assert _sign_in(client, monkeypatch).status_code == 302
 
 
@@ -5161,7 +5206,7 @@ def _change_password(client, current, **extra):
 
 def test_password_change_form_locks_after_repeated_wrong_passwords(client):
     _login_admin(client)
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         _change_password(client, "wrong")
     # Locked: even the right password is refused now.
     _change_password(client, "testpass123")
@@ -5205,8 +5250,6 @@ def test_report_problem_post_without_opening_form_is_refused(client):
 
 def test_report_problem_one_form_view_authorises_one_post(client, monkeypatch):
     monkeypatch.setattr(notifications, "notify", lambda *a, **kw: None)
-    app_module._report_state["window_start"] = 0.0
-    app_module._report_state["count"] = 0
     with client.session_transaction() as sess:
         sess["report_form_rendered_at"] = time.time() - 10
     client.post("/report", data={"message": "first"})
@@ -5280,7 +5323,7 @@ def test_sign_in_is_refused_without_a_failure_when_every_slot_is_taken(client, u
             slots.release()
     assert "try again in a moment" in resp.data.decode()
     assert calls == []
-    assert app_module._user_login_state["failures"] == 0
+    assert app_module._user_login_throttle.count("127.0.0.1") == 0
 
 
 def test_the_sign_in_slot_is_released_even_when_authenticate_raises(client, user_auth, monkeypatch):

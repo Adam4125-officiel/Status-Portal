@@ -56,19 +56,19 @@ from app import (
     SERVICE_DEFAULT_FIELDS,
     _kiosk_rotation_seconds,
     _kiosk_view_choices,
-    _login_locked,
     _media_requires_login,
     _public_media_visibility,
     _public_resource_visibility,
     _public_section_order,
-    _register_login_failure,
-    _register_login_success,
+    _register_step_up_failure,
+    _register_step_up_success,
     _require_totp,
     _rotate_admin_session_epoch,
     _security_checks,
     _service_defaults,
     _setting_digits,
     _show_public_version,
+    _step_up_locked,
     app,
     kiosk_enabled,
     login_required,
@@ -85,12 +85,13 @@ def _change_admin_password(redirect_endpoint):
     new = request.form.get("new_password", "")
     confirm = request.form.get("confirm_password", "")
     stored = db.get_setting("admin_password_hash")
-    # Same counter as the login page, _require_totp() and /admin/2fa/disable: with
-    # a stolen session cookie this form was an unthrottled password-guessing loop.
-    if _login_locked():
+    # The step-up budget, like _require_totp() and /admin/2fa/disable: with a stolen
+    # session cookie this form was an unthrottled password-guessing loop. Only a
+    # signed-in admin reaches it, so a stranger can't fill this budget.
+    if _step_up_locked():
         flash("Too many incorrect attempts - try again in a few minutes.", "error")
     elif not check_password_hash(stored, current):
-        _register_login_failure()
+        _register_step_up_failure()
         flash("Current password is incorrect.", "error")
     elif len(new) < 6:
         flash("New password must be at least 6 characters.", "error")
@@ -104,7 +105,7 @@ def _change_admin_password(redirect_endpoint):
         if blocked:
             return blocked
         if not twofactor.is_enabled():
-            _register_login_success()
+            _register_step_up_success()
         db.set_setting("admin_password_hash", generate_password_hash(new))
         # The natural reaction to a suspected compromise, so it has to actually
         # lock out a copied cookie - every other admin session ends here.
@@ -586,20 +587,20 @@ def admin_2fa_enable():
 @app.route("/admin/2fa/disable", methods=["POST"])
 @login_required
 def admin_2fa_disable():
-    # Same counter as the login page and _require_totp(): with a stolen session
-    # cookie this form was otherwise an unthrottled 6-digit guessing loop, and
+    # Same budget as the login page's code step and _require_totp(): with a stolen
+    # session cookie this form was otherwise an unthrottled 6-digit guessing loop, and
     # winning it has the same end state as a stolen authenticator.
-    if _login_locked():
+    if _step_up_locked():
         flash("Too many incorrect attempts - try again in a few minutes.", "error")
         return redirect(url_for("admin_2fa"))
     code = request.form.get("totp_code", "")
     secret = db.get_setting("admin_totp_secret")
     if secret and twofactor.verify_code(secret, code):
-        _register_login_success()
+        _register_step_up_success()
         twofactor.disable()
         _rotate_admin_session_epoch()
         flash("Two-factor authentication disabled.", "success")
     else:
-        _register_login_failure()
+        _register_step_up_failure()
         flash("Incorrect code - 2FA was not disabled.", "error")
     return redirect(url_for("admin_2fa"))

@@ -2584,4 +2584,15 @@ fixes below each landed as their own commit.
   Jellyfin user who had never used Seerr could start downloads nobody approved. Such a
   request is now refused with a message saying how to get linked. Read from the code and
   Seerr's request handling; not reproduced against a real Seerr.
+- **Anyone could lock the admin out (#S2).** The admin login lockout, the visitor
+  sign-in lockout and the report-form limit were single process-wide counters. Five wrong
+  passwords from a stranger (after one GET for a CSRF token) locked the admin's login for
+  five minutes, repeatable forever - and because `_require_totp()` shared that counter,
+  also every 2FA step-up (restart, update, backup) of an admin already signed in. Ten
+  anonymous reports an hour silenced the report form for everybody. The counters were
+  also unlocked, so a burst of parallel guesses could all pass the "locked?" check before
+  any was counted. `throttle.py` now gives each client its own budget with a larger
+  global backstop, and code guesses have their own step-up budget that only someone with
+  the password or a session can reach. Per client only means per visitor with
+  `PORTAL_BEHIND_PROXY=true` behind a tunnel; otherwise it behaves like the old counter.
 

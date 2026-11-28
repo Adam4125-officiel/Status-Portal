@@ -34,12 +34,10 @@ def _reset_module_state():
     app_module._uptime_strip_cache["value"] = {}
     app_module._uptime_strip_cache["fetched_at"] = 0.0
     app_module._asset_salt["value"] = None
-    app_module._login_state["failures"] = 0
-    app_module._login_state["locked_until"] = 0.0
-    app_module._report_state["count"] = 0
-    app_module._report_state["window_start"] = 0.0
-    app_module._user_login_state["failures"] = 0
-    app_module._user_login_state["locked_until"] = 0.0
+    app_module._login_throttle.reset()
+    app_module._step_up_throttle.reset()
+    app_module._user_login_throttle.reset()
+    app_module._report_throttle.reset()
     app_module._user_login_slots = threading.BoundedSemaphore(app_module.USER_LOGIN_MAX_CONCURRENT)
     # Modules that own their own clearing.
     health_module.clear_caches()

@@ -42,6 +42,7 @@ import media_search
 import monitoring
 import scheduler
 import seerr_alerts
+import throttle
 import twofactor
 import updater
 import user_notify
@@ -883,12 +884,74 @@ def user_login_required(f):
     return wrapper
 
 
-# Separate from _login_state on purpose: a burst of failed Jellyfin sign-ins must
-# not lock the admin out of their own panel, and vice versa. Same global (not
-# per-IP) shape and the same reasoning as the two counters it sits beside.
-_user_login_state = {"failures": 0, "locked_until": 0.0}
+# ---------------------------------------------------------------------------
+# Throttling: sign-in lockouts and the report-form limit (see throttle.py)
+# ---------------------------------------------------------------------------
+# Per client, each with a larger global backstop. These used to be single,
+# process-wide counters, so any stranger who could reach a page could exhaust them for
+# everyone: five wrong passwords locked the admin out for five minutes, as often as
+# they liked, and that same counter also blocked the admin's own 2FA step-ups.
+#
+# Three independent budgets, so one can never be spent on behalf of another:
+#
+# * _login_throttle - wrong admin *passwords*, per client. Anonymous by nature.
+# * _step_up_throttle - wrong *codes* (the login's 2FA step, _require_totp(),
+#   /admin/2fa/disable) and wrong *current passwords* on forms only a signed-in admin
+#   reaches. One budget for the whole admin identity, because whoever reaches these
+#   already has the password or a session cookie - so a stranger can't fill it, and
+#   a cookie thief can't guess codes faster by moving between addresses.
+# * _user_login_throttle - wrong Jellyfin sign-ins, per client. Separate from the
+#   admin's so a burst of visitor failures never locks the admin out, and vice versa.
+LOGIN_LOCKOUT_THRESHOLD = 5           # wrong passwords per client...
+LOGIN_LOCKOUT_WINDOW_SECONDS = 900    # ...inside this window...
+LOGIN_LOCKOUT_SECONDS = 300           # ...lock that client this long.
+LOGIN_GLOBAL_LOCKOUT_THRESHOLD = 50   # every client together, same window and lock.
+STEP_UP_LOCKOUT_THRESHOLD = 5         # wrong codes for the admin identity, same window.
 USER_LOGIN_LOCKOUT_THRESHOLD = 10
+USER_LOGIN_GLOBAL_LOCKOUT_THRESHOLD = 100
 USER_LOGIN_LOCKOUT_SECONDS = 300
+_STEP_UP_KEY = "admin"
+
+_login_throttle = throttle.Limiter(LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                   lockout_seconds=LOGIN_LOCKOUT_SECONDS,
+                                   global_limit=LOGIN_GLOBAL_LOCKOUT_THRESHOLD)
+_step_up_throttle = throttle.Limiter(STEP_UP_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                     lockout_seconds=LOGIN_LOCKOUT_SECONDS)
+_user_login_throttle = throttle.Limiter(USER_LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                        lockout_seconds=USER_LOGIN_LOCKOUT_SECONDS,
+                                        global_limit=USER_LOGIN_GLOBAL_LOCKOUT_THRESHOLD)
+
+
+def _client():
+    """The throttling bucket for this request - see throttle.client_key()."""
+    return throttle.client_key(request.remote_addr)
+
+
+def _login_locked():
+    return _login_throttle.blocked(_client())
+
+
+def _register_login_failure():
+    _login_throttle.hit(_client())
+
+
+def _register_login_success():
+    """The whole sign-in succeeded: this client's password count and the admin's code
+    count both start again."""
+    _login_throttle.clear(_client())
+    _step_up_throttle.clear(_STEP_UP_KEY)
+
+
+def _step_up_locked():
+    return _step_up_throttle.blocked(_STEP_UP_KEY)
+
+
+def _register_step_up_failure():
+    _step_up_throttle.hit(_STEP_UP_KEY)
+
+
+def _register_step_up_success():
+    _step_up_throttle.clear(_STEP_UP_KEY)
 
 
 # Caps how many Jellyfin sign-ins may be in flight at once, so a burst of slow ones
@@ -900,22 +963,18 @@ _user_login_slots = threading.BoundedSemaphore(USER_LOGIN_MAX_CONCURRENT)
 
 
 def _user_login_locked():
-    return time.time() < _user_login_state["locked_until"]
+    return _user_login_throttle.blocked(_client())
 
 
 def _register_user_login_failure():
     """Counts credential rejections only. An unreachable Jellyfin is deliberately
     *not* counted: it isn't a failed guess, and letting an outage fill the counter
     would lock everybody out for five minutes after the server came back."""
-    _user_login_state["failures"] += 1
-    if _user_login_state["failures"] >= USER_LOGIN_LOCKOUT_THRESHOLD:
-        _user_login_state["locked_until"] = time.time() + USER_LOGIN_LOCKOUT_SECONDS
-        _user_login_state["failures"] = 0
+    _user_login_throttle.hit(_client())
 
 
 def _register_user_login_success():
-    _user_login_state["failures"] = 0
-    _user_login_state["locked_until"] = 0.0
+    _user_login_throttle.clear(_client())
 
 
 def _require_totp(failure_message, redirect_endpoint):
@@ -940,73 +999,45 @@ def _require_totp(failure_message, redirect_endpoint):
     hand-maintained copies of that check is three chances for one of them to quietly
     stop matching the others.
 
-    Shares _login_state (the same counter the login page's own TOTP step uses)
-    rather than keeping a separate one - a stolen session cookie is exactly the
-    threat this function exists for, and an unthrottled code-guessing loop against
-    it would otherwise make the "fresh code required" guarantee above hollow. This
-    deliberately means 5 wrong guesses here also locks the login page for 5
-    minutes, and vice versa: one counter protecting one identity, not two."""
+    Throttled by _step_up_throttle, the same budget the login page's own 2FA step and
+    /admin/2fa/disable use - a stolen session cookie is exactly the threat this
+    function exists for, and an unthrottled code-guessing loop against it would make
+    the "fresh code required" guarantee hollow. Wrong *passwords* at the login page
+    count elsewhere (_login_throttle, per client), so a stranger hammering the login
+    page can no longer lock the admin out of these actions."""
     if not twofactor.is_enabled():
         return None
-    if _login_locked():
+    if _step_up_locked():
         flash("Too many incorrect attempts - try again in a few minutes.", "error")
         return redirect(url_for(redirect_endpoint))
     code = request.form.get("totp_code", "")
     secret = db.get_setting("admin_totp_secret")
     if twofactor.verify_code(secret, code):
-        _register_login_success()
+        _register_step_up_success()
         return None
-    _register_login_failure()
+    _register_step_up_failure()
     flash(failure_message, "error")
     return redirect(url_for(redirect_endpoint))
 
 
-# Global (not per-IP) login lockout: this is a single-admin app, so there's no
-# legitimate concurrent "other users" to inconvenience, and it sidesteps relying on
-# a client IP that's only trustworthy when config.BEHIND_PROXY is correctly set.
-_login_state = {"failures": 0, "locked_until": 0.0}
-LOGIN_LOCKOUT_THRESHOLD = 5
-LOGIN_LOCKOUT_SECONDS = 300
-
-
-def _login_locked():
-    return time.time() < _login_state["locked_until"]
-
-
-def _register_login_failure():
-    _login_state["failures"] += 1
-    if _login_state["failures"] >= LOGIN_LOCKOUT_THRESHOLD:
-        _login_state["locked_until"] = time.time() + LOGIN_LOCKOUT_SECONDS
-        _login_state["failures"] = 0
-
-
-def _register_login_success():
-    _login_state["failures"] = 0
-    _login_state["locked_until"] = 0.0
-
-
-# Global (not per-IP, same reasoning as _login_state above) rate limit on the
-# public "report a problem" form (see the /report route) - this is the app's first
-# public-facing POST route besides /admin/login, so it needs its own light
-# anti-abuse rather than relying on the /admin/-scoped CSRF hook, which doesn't
-# apply here. No external rate-limiting library is pulled in just for this one
-# route - a hand-rolled counter is enough for a personal single-server app.
-_report_state = {"count": 0, "window_start": 0.0}
-REPORT_RATE_LIMIT = 10
+# The public "report a problem" form's anti-abuse limit (see the /report route), next
+# to its honeypot and minimum fill time. Per client, so one person flooding it no
+# longer silences it for everyone; the global budget is the backstop against a flood
+# from many addresses. No external rate-limiting library for one route.
+REPORT_RATE_LIMIT = 5                 # per client per window
+REPORT_GLOBAL_RATE_LIMIT = 30         # everyone together per window
 REPORT_RATE_WINDOW_SECONDS = 3600
 REPORT_MIN_SECONDS_TO_FILL = 3
+_report_throttle = throttle.Limiter(REPORT_RATE_LIMIT, REPORT_RATE_WINDOW_SECONDS,
+                                    global_limit=REPORT_GLOBAL_RATE_LIMIT)
 
 
 def _report_rate_limited():
-    now = time.time()
-    if now - _report_state["window_start"] > REPORT_RATE_WINDOW_SECONDS:
-        _report_state["window_start"] = now
-        _report_state["count"] = 0
-    return _report_state["count"] >= REPORT_RATE_LIMIT
+    return _report_throttle.blocked(_client())
 
 
 def _register_report_submission():
-    _report_state["count"] += 1
+    _report_throttle.hit(_client())
 
 
 # Wording aimed at the person who filed the report, not at the admin triaging it:

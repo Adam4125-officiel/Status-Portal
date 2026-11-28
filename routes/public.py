@@ -147,8 +147,8 @@ def report_problem():
     doesn't meaningfully apply here anyway (there's no authenticated session/privilege
     being exercised, so a cross-site submission achieves nothing an attacker couldn't
     already do by POSTing directly), but it does need its own light anti-abuse:
-    a honeypot field, a minimum-time-to-fill check, and a global rate limit
-    (see _report_rate_limited in app.py).
+    a honeypot field, a minimum-time-to-fill check, and a per-client rate limit with a
+    global backstop (see _report_throttle in app.py).
 
     Optionally gated behind a signed-in Jellyfin user (see _report_login_required).
     When it is, the CSRF exemption above no longer applies either - the form is then

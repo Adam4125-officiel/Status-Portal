@@ -294,16 +294,17 @@ deliberately does not advertise it.
   hook — fine here (no authenticated session/privilege is being exercised, so a
   cross-site submission achieves nothing an attacker couldn't do by POSTing directly),
   but it does mean this route needs its *own* anti-abuse, not "just add CSRF".
-- **Three independent anti-abuse layers, all process-global (not per-IP), same
-  reasoning as `_login_state`**: a honeypot field (`website`, hidden via CSS
+- **Three independent anti-abuse layers**: a honeypot field (`website`, hidden via CSS
   positioning, not `display:none`/`type=hidden` which some bots skip — a filled
   honeypot silently "succeeds" without writing a row, so a bot gets no signal it was
   caught), a minimum-time-to-fill check (`session["report_form_rendered_at"]` vs
   `REPORT_MIN_SECONDS_TO_FILL`; a missing value means the form was never opened and
   is refused, and it is popped after an accepted report so one GET authorises one
-  POST), and a rate limit
-  (`_report_state`/`_report_rate_limited()`, mirroring `_login_state`'s shape). No
-  external rate-limiting library was added for this one route.
+  POST - though the stamp lives in the cookie, so a replayed cookie can post again),
+  and a rate limit (`_report_throttle`, `REPORT_RATE_LIMIT` per client and
+  `REPORT_GLOBAL_RATE_LIMIT` for everyone together per hour; see `throttle.py`). It was
+  one global count of 10 an hour, which let one person silence the form for everybody.
+  No external rate-limiting library was added for this one route.
 - **The report notification is sent with `allow_mentions=False`**, which adds
   `allowed_mentions: {"parse": []}` to the Discord webhook payload: the text is a
   stranger's, and "@everyone" in it must not ping the admin's whole server. It's a
