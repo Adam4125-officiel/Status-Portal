@@ -550,3 +550,13 @@ def test_scheduled_backup_is_a_daily_task_shown_on_about(admin):
     assert get_task("db_backup").defaults["schedule_kind"] == "daily"
     html = admin.get("/admin/about").get_data(as_text=True)
     assert "Back up the database" in html
+
+
+def test_waitress_is_told_to_leave_the_proxy_headers_to_the_app():
+    """waitress 3.x strips X-Forwarded-* unless told otherwise, which made
+    PORTAL_BEHIND_PROXY a no-op in production and collapsed the per-client sign-in
+    throttles into one bucket. Found by driving the real server, not by a unit test."""
+    import serve_waitress
+    options = serve_waitress.serve_options()
+    assert options["clear_untrusted_proxy_headers"] is False
+    assert set(options) == {"host", "port", "threads", "clear_untrusted_proxy_headers"}

@@ -53,7 +53,12 @@
   `CF-Connecting-IP`, …) refuses outright, because cloudflared on the same host
   connects from 127.0.0.1 for every internet visitor. With it, `remote_addr` is
   ProxyFix's answer and is trusted. Only the *first-run* branch checks this; a normal
-  login works from anywhere. When testing it, use real public addresses:
+  login works from anywhere. **Both depend on the headers reaching Flask, which under
+  waitress needs `clear_untrusted_proxy_headers=False`** (`serve_waitress.serve_options()`):
+  waitress 3.x strips X-Forwarded-* and Forwarded by default, which silently disabled
+  `PORTAL_BEHIND_PROXY` in production, collapsed the per-client throttles into one
+  bucket and blinded these checks (`docs/HISTORY.md` → "waitress stripped the proxy
+  headers"). Don't drop that option; the app, not waitress, decides what to trust. When testing it, use real public addresses:
   `ipaddress` counts the documentation ranges (203.0.113.0/24, …) as private.
 - **The idle check is server-side (`session["last_seen"]`), not just the cookie's
   Max-Age.** A cookie's expiry attribute isn't covered by the signature, so a client

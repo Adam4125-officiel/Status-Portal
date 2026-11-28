@@ -2639,4 +2639,17 @@ fixes below each landed as their own commit.
 - **Static files paid for the database (#P4, second half).** Every CSS/JS/logo request
   went through `_open_scoped_db` (a SQLite connection) and, for a signed-in browser, the
   session-timeout hooks' settings reads. They skip static requests now.
+- **waitress stripped the proxy headers (found while verifying #S2).** Driving the real
+  server under waitress with `PORTAL_BEHIND_PROXY=true`, a stranger's five wrong
+  passwords from one `X-Forwarded-For` address locked out a sign-in from another. In
+  process (Flask's test client) the throttle keyed on the forwarded address correctly;
+  under waitress it never saw it. waitress 3.x clears X-Forwarded-For/-Proto/-Host/-Port/
+  -By and Forwarded unless a `trusted_proxy` is configured, so ProxyFix had nothing to
+  read: `PORTAL_BEHIND_PROXY` had never worked under `serve_waitress.py`, every visitor
+  behind a tunnel was 127.0.0.1, the Security page's "proxy headers arrived" finding
+  could not fire, and first-run setup's local-only rule could be passed through a proxy
+  that sends only X-Forwarded-For (a Cloudflare tunnel also sends `CF-Connecting-IP`,
+  which waitress keeps, so it was still refused there). `serve_waitress.py` now starts
+  waitress with `clear_untrusted_proxy_headers=False`; ProxyFix stays the only thing
+  that trusts the headers, and only with `PORTAL_BEHIND_PROXY=true`.
 
