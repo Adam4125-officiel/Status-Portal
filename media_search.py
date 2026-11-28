@@ -26,11 +26,13 @@ The matching Seerr user's, when a real link exists - Seerr's own `jellyfinUserId
 same link per-user notifications follow, established when Seerr imported the Jellyfin
 accounts. That is what makes Seerr's approval queue say who actually asked.
 
-With no link, the request is still made (via the API key's own account) but the portal
-records who asked in its log, and the UI says the request will show up unattributed.
-The link is never *guessed* from a matching email or username: getting that wrong would
-attribute one person's request to another, and an unattributed request is a much
-smaller problem than a misattributed one.
+With no link, the request is **refused**, and the visitor is told how to get linked.
+It used to go through "unattributed", via the API key's own account - but that account
+is Seerr's admin, so Seerr auto-approved the request and skipped the requester's quota:
+any signed-in Jellyfin user without a Seerr link could start downloads with nobody
+approving them (docs/HISTORY.md -> "Unlinked Seerr requests ran as the admin"). The link
+is never *guessed* from a matching email or username either: getting that wrong would
+attribute one person's request to another, with that person's permissions.
 """
 import logging
 import threading
@@ -46,6 +48,15 @@ import db
 import integrations
 
 _logger = logging.getLogger(__name__)
+
+# What a visitor with no linked Seerr account is told instead of the request going
+# through as Seerr's admin. Seerr creates the link itself (`jellyfinUserId`) when the
+# person signs in to Seerr with their Jellyfin account, or when the admin imports the
+# Jellyfin users in Seerr.
+UNLINKED_REQUEST_MESSAGE = (
+    "Your Jellyfin account isn't linked to a Seerr account yet, so this portal can't "
+    "make the request for you. Sign in to Seerr once with your Jellyfin account (or ask "
+    "the admin to import it), then try again.")
 
 
 # ---------------------------------------------------------------------------
@@ -222,22 +233,22 @@ def _record_source(result, name, error):
 
 
 def seerr_user_id_for(jellyfin_user_id):
-    """The Seerr account id to attribute a request to, or None.
+    """The Seerr account id to attribute a request to, or None when there is no link.
 
     Prefers the id already stored on the user's preferences (put there when they linked
     their account), and falls back to asking Seerr directly - both of which follow
-    Seerr's own `jellyfinUserId`. Never guesses; see the module docstring."""
+    Seerr's own `jellyfinUserId`. Never guesses; see the module docstring.
+
+    Raises requests.RequestException / ValueError when Seerr can't be asked: "Seerr is
+    down" is not "this person has no Seerr account", and the caller answers the two
+    differently."""
     stored = db.get_user_preferences(jellyfin_user_id).get("seerr_user_id")
     if stored:
         return stored
     seerr = seerr_integration()
     if not seerr or not jellyfin_user_id:
         return None
-    try:
-        users = integrations.fetch_seerr_users(seerr["base_url"], seerr["api_key"])
-    except (requests.RequestException, ValueError) as e:
-        _logger.info("Could not resolve a Seerr account for the request: %s", e)
-        return None
+    users = integrations.fetch_seerr_users(seerr["base_url"], seerr["api_key"])
     match = next((u for u in users if u["jellyfin_user_id"] == str(jellyfin_user_id)), None)
     if match:
         # Remembered so the next request doesn't need the lookup, and so the account
@@ -370,7 +381,17 @@ def request(media_type, tmdb_id, jellyfin_user_id, jellyfin_user_name="",
         # never needed to leave the portal at all.
         return False, "Pick at least one season to request."
 
-    seerr_user_id = seerr_user_id_for(jellyfin_user_id)
+    try:
+        seerr_user_id = seerr_user_id_for(jellyfin_user_id)
+    except (requests.RequestException, ValueError) as e:
+        _logger.warning("Could not look up the Seerr account for '%s': %s", jellyfin_user_name, e)
+        return False, "Couldn't reach Seerr just now - try again in a moment."
+    if not seerr_user_id:
+        # Without a userId Seerr would treat this as a request from the API key's owner -
+        # its admin - and auto-approve it past any quota. See the module docstring.
+        _logger.info("Refused a Seerr request for %s/%s from Jellyfin user '%s': no linked "
+                     "Seerr account", media_type, tmdb_id, jellyfin_user_name)
+        return False, UNLINKED_REQUEST_MESSAGE
     try:
         integrations.request_via_seerr(seerr["base_url"], seerr["api_key"],
                                         media_type, tmdb_id, seerr_user_id,
@@ -396,11 +417,4 @@ def request(media_type, tmdb_id, jellyfin_user_id, jellyfin_user_name="",
         _logger.warning("Could not reach Seerr to make a request: %s", e)
         return False, "Couldn't reach Seerr just now - try again in a moment."
 
-    if seerr_user_id:
-        return True, "Requested. You'll be notified when it arrives."
-    # Recorded here because Seerr itself can't say who asked in this case.
-    _logger.info("Seerr request for %s/%s made by Jellyfin user '%s' with no linked "
-                 "Seerr account - it will appear unattributed in Seerr",
-                 media_type, tmdb_id, jellyfin_user_name)
-    return True, ("Requested. Your Jellyfin account isn't linked to a Seerr one, so it "
-                  "will show up in Seerr without your name on it.")
+    return True, "Requested. You'll be notified when it arrives."

@@ -11,7 +11,7 @@
     btn.textContent = theme === 'light' ? '🌙' : '☀️';
   }
 
-  // Precedence, matching the inline FOUC script in base.html exactly - if these two
+  // Precedence, matching theme_boot.js (loaded in base.html's <head>) exactly - if these two
   // ever disagree, the page visibly changes colour a moment after it loads:
   //   1. this browser's own saved choice (the most recent deliberate action here),
   //   2. the signed-in user's account-level preference (data-server-theme),
@@ -28,7 +28,8 @@
   // means this device disagrees with the others until the next toggle - never a
   // visible error, and never a reason to block the click.
   function remember(theme) {
-    if (!window.PORTAL_SIGNED_IN) return;
+    var self = document.querySelector('script[data-signed-in]');
+    if (!self || self.getAttribute('data-signed-in') !== '1') return;
     var meta = document.querySelector('meta[name="csrf-token"]');
     if (!meta || !meta.content) return;
     try {

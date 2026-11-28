@@ -19,15 +19,18 @@ import twofactor
 import updater
 import version_checks
 from app import (
+    MIN_ADMIN_PASSWORD_LENGTH,
     _check_and_process_password_reset_flag,
     _end_admin_session,
     _first_run_setup_allowed,
     _login_locked,
     _register_login_failure,
     _register_login_success,
+    _register_step_up_failure,
     _safe_next_url,
     _security_checks,
     _start_admin_session,
+    _step_up_locked,
     app,
     is_first_run,
     login_required,
@@ -73,7 +76,12 @@ def admin_login():
     awaiting_totp = _awaiting_totp()
 
     if request.method == "POST":
-        if not first_run and _login_locked():
+        # Two budgets (see app.py's throttling section): the code step counts against
+        # the admin's step-up budget, which only someone holding the password can
+        # reach; the password step counts per client, so a stranger's wrong guesses
+        # lock out that stranger rather than the admin.
+        locked = _step_up_locked() if awaiting_totp else _login_locked()
+        if not first_run and locked:
             flash("Too many failed attempts. Try again in a few minutes.", "error")
             return render_template("login.html", first_run=first_run, awaiting_totp=awaiting_totp)
 
@@ -91,7 +99,7 @@ def admin_login():
                 nxt = _safe_next_url(session.pop("login_next", None)) or url_for("admin_dashboard")
                 _start_admin_session()
                 return redirect(nxt)
-            _register_login_failure()
+            _register_step_up_failure()
             flash("Incorrect code.", "error")
             return render_template("login.html", first_run=False, awaiting_totp=True)
 
@@ -102,8 +110,8 @@ def admin_login():
                 _logger.warning("Refused first-run admin password setup from %s", request.remote_addr)
                 flash("For safety, the admin password can only be set for the first time "
                       "from this machine or your local network.", "error")
-            elif len(password) < 6:
-                flash("Password must be at least 6 characters.", "error")
+            elif len(password) < MIN_ADMIN_PASSWORD_LENGTH:
+                flash(f"Password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters.", "error")
             elif password != confirm:
                 flash("Passwords do not match.", "error")
             else:

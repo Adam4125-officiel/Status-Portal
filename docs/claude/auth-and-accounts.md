@@ -23,10 +23,11 @@
   drops it after 5 minutes and the login restarts at the password) is set (server-side only, unforgeable without the signed
   session's `SECRET_KEY`) once the password step succeeds; the *next* `POST` to
   `/admin/login` is read as a code instead of a password, without re-checking the
-  password. The global login-lockout counter (`_login_state`) applies to wrong codes
-  exactly like wrong passwords — deliberately **not** reset just for getting the
-  password right, only once the whole two-step login actually succeeds, so a correct
-  password doesn't buy an attacker unlimited unthrottled code guesses.
+  password. Wrong codes count against the admin's **step-up budget**
+  (`_step_up_throttle`), wrong passwords against the **per-client** login budget
+  (`_login_throttle`) — see "Sign-in throttling" below. Neither is reset just for
+  getting the password right, only once the whole two-step login actually succeeds,
+  so a correct password doesn't buy an attacker unlimited unthrottled code guesses.
 - **Step-up re-authentication** for the destructive actions goes through
   `app._require_totp()` — see the convention bullet above for the call pattern and
   which routes use it. Scoped deliberately narrow (host restart/shutdown, app/bot
@@ -37,10 +38,16 @@
   `valid_window`, so logging in and then immediately doing a step-up can take the same
   code twice. A replay guard (record the accepted time step, refuse it again) was built
   during the 1.9.1 audit work and removed at the user's request before release. Don't
-  reintroduce it without asking. The brute-force protection that *is* wanted is the
-  shared `_login_state` counter, which `/admin/2fa/disable` now goes through too.
+  reintroduce it without asking (the 2026-11-28 audit raised it again as #S5 and it
+  was left out for this reason). The brute-force protection that *is* wanted is the
+  step-up budget, which `/admin/2fa/disable` goes through too.
   Turning 2FA off goes through `twofactor.disable()`, used by both the admin page and
   the RESET_2FA flag.
+- **Enabling 2FA needs the current admin password** (checked before the code, wrong
+  guesses on the step-up budget). Enabling rotates the session epoch and keeps only the
+  browser doing it, so without the password a stolen cookie could enrol the thief's
+  authenticator and lock the real admin out until someone with host access drops a
+  `RESET_2FA` file (`docs/HISTORY.md` → "2FA enrolment needed no password").
 - **`/admin/2fa/enable` is refused outright while 2FA is already on** (GET and POST,
   checked before anything touches a secret). Without that, a stolen session cookie
   could enrol the attacker's own authenticator over the admin's and then pass every
@@ -57,8 +64,27 @@
   web UI at `/admin/2fa`, itself gated behind entering a current code — a hijacked
   session alone can't turn 2FA off either.
 
-- **The admin password form shares `_login_state`** (`_login_locked()` /
-  `_register_login_failure()` / `_register_login_success()`), like `/admin/2fa/disable`.
+- **Sign-in throttling is per client, in three separate budgets** (`throttle.py`, the
+  throttling section of `app.py`). Never go back to one process-wide counter: that let
+  any stranger lock the admin out for five minutes at a time by typing five wrong
+  passwords, and the same counter also blocked the admin's own 2FA step-ups
+  (`docs/HISTORY.md` → "Anyone could lock the admin out").
+  - `_login_throttle` — wrong admin passwords at `/admin/login`, per client
+    (`LOGIN_LOCKOUT_THRESHOLD` in `LOGIN_LOCKOUT_WINDOW_SECONDS`), with a global
+    backstop (`LOGIN_GLOBAL_LOCKOUT_THRESHOLD`) against guessing spread over many
+    addresses.
+  - `_step_up_throttle` — wrong codes (the login's code step, `_require_totp()`,
+    `/admin/2fa/disable`) and wrong *current* passwords (the password-change form,
+    2FA enrolment). One budget for the admin identity, keyed on a constant: only
+    someone with the password or a session reaches these, so a stranger can't fill
+    it, and a cookie thief can't guess faster by changing address.
+  - `_user_login_throttle` — wrong Jellyfin sign-ins, per client, separate from the
+    admin's in both directions.
+  "Client" is `throttle.client_key(request.remote_addr)`: IPv4 as is, IPv6 by /64. It is
+  only the real visitor with `PORTAL_BEHIND_PROXY=true` behind a proxy or tunnel;
+  without it everyone behind a same-host tunnel is 127.0.0.1, which degrades to the old
+  shared counter rather than to anything weaker. Each limiter is reset in
+  `tests/conftest.py` (`test_every_throttle_is_reset_between_tests` checks it).
 - **Password recovery is host-level too:** an empty `instance/RESET_PASSWORD`, seen on a
   hit of `/admin/login`, erases `admin_password_hash`, rotates the session epoch and
   deletes itself (`app._check_and_process_password_reset_flag()`). The portal is then at

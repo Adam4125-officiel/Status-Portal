@@ -42,6 +42,7 @@ import media_search
 import monitoring
 import scheduler
 import seerr_alerts
+import throttle
 import twofactor
 import updater
 import user_notify
@@ -76,6 +77,9 @@ if config.BEHIND_PROXY:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 
+HSTS_MAX_AGE_SECONDS = 180 * 24 * 3600
+
+
 @app.after_request
 def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -91,7 +95,12 @@ def set_security_headers(response):
         # endpoint through a request handler, which the no-live-outbound-I/O rule
         # elsewhere exists to avoid.
         "img-src 'self' data: https://image.tmdb.org; "
-        "script-src 'self' 'unsafe-inline'; "
+        # No 'unsafe-inline': every script is a file under static/js, and configuration
+        # reaches it through data-* attributes on its <script> tag (or on the element it
+        # drives), never an inline <script> or an on*= handler -
+        # test_templates_have_no_inline_scripts_or_event_handlers enforces it. With it,
+        # an injected <script> or onerror= would have run despite autoescaping slipping.
+        "script-src 'self'; "
         "connect-src 'self'; "
         "frame-ancestors 'none'; "
         # Not covered by default-src: without these an injected <base> or <form> can
@@ -105,9 +114,15 @@ def set_security_headers(response):
         "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     )
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    # An uploaded SVG can carry a script and the CSP above allows inline script. As an
-    # <img> or favicon it is inert; opened directly it would run on the portal's
-    # origin. sandbox gives it an opaque origin and no scripts, and does not affect
+    # HSTS only once the admin has said this is served over HTTPS (the same switch that
+    # marks the session cookie Secure): sent on a plain-HTTP LAN install it would make
+    # browsers refuse that install's http:// address for six months. No
+    # includeSubDomains - other services on sibling hostnames are not this app's call.
+    if config.FORCE_HTTPS_COOKIES:
+        response.headers["Strict-Transport-Security"] = f"max-age={HSTS_MAX_AGE_SECONDS}"
+    # An uploaded SVG can carry a script. As an <img> or favicon it is inert; opened
+    # directly, an inline <script> in it is already blocked by script-src 'self', and
+    # sandbox goes further: an opaque origin and no scripts at all. It does not affect
     # <img> rendering.
     if request.path.startswith("/static/uploads/"):
         response.headers["Content-Security-Policy"] = "sandbox"
@@ -580,8 +595,17 @@ DB_RESTORE_MAX_BYTES = 128 * 1024 * 1024
 # _enforce_user_session's own settings reads. Harmless either way since get_db()
 # always has a working fallback; this is purely about not leaving a handful of
 # early calls opening their own connection when they didn't have to.
+def _is_static_request():
+    """A request for a file under static/ - CSS, JS, the logo. It reads no database and
+    no session, so the hooks below skip it: each one used to open a SQLite connection
+    and, for a signed-in browser, read the session-timeout settings, per file."""
+    return request.endpoint == "static"
+
+
 @app.before_request
 def _open_scoped_db():
+    if _is_static_request():
+        return
     db.begin_request_scope()
 
 
@@ -592,18 +616,6 @@ def _close_scoped_db(exception=None):
     anything inside the request to do it) is what makes db.begin_request_scope()
     safe to open unconditionally above."""
     db.end_request_scope()
-
-
-# Registration order matters: Flask runs before_request hooks in the order they were
-# defined, and _check_csrf below reads request.form - which parses the body, and would
-# therefore hit the *old* limit and 413 a perfectly good upload before the view that
-# raises the limit ever runs. This has to be first among the ordering-sensitive group.
-# (Same class of ordering constraint as _enforce_session_timeout needing to precede
-# _check_csrf; see CLAUDE.md.)
-@app.before_request
-def _allow_large_upload_for_restore():
-    if request.method == "POST" and request.path == "/admin/about/restore-db":
-        request.max_content_length = DB_RESTORE_MAX_BYTES
 
 
 @app.before_request
@@ -618,7 +630,7 @@ def _enforce_session_timeout():
     Server-side rather than relying on the cookie's Max-Age alone: a cookie's expiry
     attribute isn't covered by the signature, so a client that simply keeps sending
     an "expired" cookie would otherwise stay logged in indefinitely."""
-    if not session.get("logged_in"):
+    if _is_static_request() or not session.get("logged_in"):
         return
     # Revoked by a password or 2FA change made elsewhere (see
     # ADMIN_SESSION_EPOCH_SETTING). Same redirect as an expiry, and here for the same
@@ -664,6 +676,8 @@ def _enforce_user_session():
       makes the sync task an actual revocation mechanism. Jellyfin is never
       contacted here - an outage must not sign anybody out, and an unpopulated cache
       never invalidates anyone (see jellyfin_auth.session_user_still_valid)."""
+    if _is_static_request():
+        return
     user = session.get("portal_user")
     if not user:
         return
@@ -681,6 +695,24 @@ def _enforce_user_session():
         return
     if last_seen is None or now - last_seen > SESSION_TOUCH_INTERVAL_SECONDS:
         session["portal_user_last_seen"] = now
+
+
+# Registration order matters: Flask runs before_request hooks in the order they were
+# defined, and _check_csrf below reads request.form - which parses the body, and would
+# therefore hit the *old* limit and 413 a perfectly good upload before the view that
+# raises the limit ever runs. So this sits before _check_csrf - and *after* the two
+# session hooks above, so that an expired or revoked admin cookie has already lost
+# `logged_in` by the time it is read here.
+#
+# Only for a signed-in admin. _check_csrf parses the whole body before it can refuse
+# anything, so raising the limit for everyone let an anonymous client make the server
+# read and spool 128 MB to a temp file per request, only to answer 400 at the end
+# (docs/HISTORY.md -> "The restore route's pre-auth upload limit").
+@app.before_request
+def _allow_large_upload_for_restore():
+    if (request.method == "POST" and request.path == "/admin/about/restore-db"
+            and session.get("logged_in")):
+        request.max_content_length = DB_RESTORE_MAX_BYTES
 
 
 # POST paths outside /admin/ that still need CSRF protection. /report is
@@ -749,6 +781,13 @@ def login_required(f):
             return redirect(url_for("admin_login", next=request.path))
         return f(*args, **kwargs)
     return wrapper
+
+
+# The shortest admin password the first-run form and the password change accept. Was 6.
+# Existing passwords are never re-checked against it; it applies when one is set.
+MIN_ADMIN_PASSWORD_LENGTH = 12
+# For the forms' minlength and hint, so the number lives in one place.
+app.jinja_env.globals["min_admin_password_length"] = MIN_ADMIN_PASSWORD_LENGTH
 
 
 def is_first_run():
@@ -877,12 +916,74 @@ def user_login_required(f):
     return wrapper
 
 
-# Separate from _login_state on purpose: a burst of failed Jellyfin sign-ins must
-# not lock the admin out of their own panel, and vice versa. Same global (not
-# per-IP) shape and the same reasoning as the two counters it sits beside.
-_user_login_state = {"failures": 0, "locked_until": 0.0}
+# ---------------------------------------------------------------------------
+# Throttling: sign-in lockouts and the report-form limit (see throttle.py)
+# ---------------------------------------------------------------------------
+# Per client, each with a larger global backstop. These used to be single,
+# process-wide counters, so any stranger who could reach a page could exhaust them for
+# everyone: five wrong passwords locked the admin out for five minutes, as often as
+# they liked, and that same counter also blocked the admin's own 2FA step-ups.
+#
+# Three independent budgets, so one can never be spent on behalf of another:
+#
+# * _login_throttle - wrong admin *passwords*, per client. Anonymous by nature.
+# * _step_up_throttle - wrong *codes* (the login's 2FA step, _require_totp(),
+#   /admin/2fa/disable) and wrong *current passwords* on forms only a signed-in admin
+#   reaches. One budget for the whole admin identity, because whoever reaches these
+#   already has the password or a session cookie - so a stranger can't fill it, and
+#   a cookie thief can't guess codes faster by moving between addresses.
+# * _user_login_throttle - wrong Jellyfin sign-ins, per client. Separate from the
+#   admin's so a burst of visitor failures never locks the admin out, and vice versa.
+LOGIN_LOCKOUT_THRESHOLD = 5           # wrong passwords per client...
+LOGIN_LOCKOUT_WINDOW_SECONDS = 900    # ...inside this window...
+LOGIN_LOCKOUT_SECONDS = 300           # ...lock that client this long.
+LOGIN_GLOBAL_LOCKOUT_THRESHOLD = 50   # every client together, same window and lock.
+STEP_UP_LOCKOUT_THRESHOLD = 5         # wrong codes for the admin identity, same window.
 USER_LOGIN_LOCKOUT_THRESHOLD = 10
+USER_LOGIN_GLOBAL_LOCKOUT_THRESHOLD = 100
 USER_LOGIN_LOCKOUT_SECONDS = 300
+_STEP_UP_KEY = "admin"
+
+_login_throttle = throttle.Limiter(LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                   lockout_seconds=LOGIN_LOCKOUT_SECONDS,
+                                   global_limit=LOGIN_GLOBAL_LOCKOUT_THRESHOLD)
+_step_up_throttle = throttle.Limiter(STEP_UP_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                     lockout_seconds=LOGIN_LOCKOUT_SECONDS)
+_user_login_throttle = throttle.Limiter(USER_LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_WINDOW_SECONDS,
+                                        lockout_seconds=USER_LOGIN_LOCKOUT_SECONDS,
+                                        global_limit=USER_LOGIN_GLOBAL_LOCKOUT_THRESHOLD)
+
+
+def _client():
+    """The throttling bucket for this request - see throttle.client_key()."""
+    return throttle.client_key(request.remote_addr)
+
+
+def _login_locked():
+    return _login_throttle.blocked(_client())
+
+
+def _register_login_failure():
+    _login_throttle.hit(_client())
+
+
+def _register_login_success():
+    """The whole sign-in succeeded: this client's password count and the admin's code
+    count both start again."""
+    _login_throttle.clear(_client())
+    _step_up_throttle.clear(_STEP_UP_KEY)
+
+
+def _step_up_locked():
+    return _step_up_throttle.blocked(_STEP_UP_KEY)
+
+
+def _register_step_up_failure():
+    _step_up_throttle.hit(_STEP_UP_KEY)
+
+
+def _register_step_up_success():
+    _step_up_throttle.clear(_STEP_UP_KEY)
 
 
 # Caps how many Jellyfin sign-ins may be in flight at once, so a burst of slow ones
@@ -894,22 +995,18 @@ _user_login_slots = threading.BoundedSemaphore(USER_LOGIN_MAX_CONCURRENT)
 
 
 def _user_login_locked():
-    return time.time() < _user_login_state["locked_until"]
+    return _user_login_throttle.blocked(_client())
 
 
 def _register_user_login_failure():
     """Counts credential rejections only. An unreachable Jellyfin is deliberately
     *not* counted: it isn't a failed guess, and letting an outage fill the counter
     would lock everybody out for five minutes after the server came back."""
-    _user_login_state["failures"] += 1
-    if _user_login_state["failures"] >= USER_LOGIN_LOCKOUT_THRESHOLD:
-        _user_login_state["locked_until"] = time.time() + USER_LOGIN_LOCKOUT_SECONDS
-        _user_login_state["failures"] = 0
+    _user_login_throttle.hit(_client())
 
 
 def _register_user_login_success():
-    _user_login_state["failures"] = 0
-    _user_login_state["locked_until"] = 0.0
+    _user_login_throttle.clear(_client())
 
 
 def _require_totp(failure_message, redirect_endpoint):
@@ -934,73 +1031,45 @@ def _require_totp(failure_message, redirect_endpoint):
     hand-maintained copies of that check is three chances for one of them to quietly
     stop matching the others.
 
-    Shares _login_state (the same counter the login page's own TOTP step uses)
-    rather than keeping a separate one - a stolen session cookie is exactly the
-    threat this function exists for, and an unthrottled code-guessing loop against
-    it would otherwise make the "fresh code required" guarantee above hollow. This
-    deliberately means 5 wrong guesses here also locks the login page for 5
-    minutes, and vice versa: one counter protecting one identity, not two."""
+    Throttled by _step_up_throttle, the same budget the login page's own 2FA step and
+    /admin/2fa/disable use - a stolen session cookie is exactly the threat this
+    function exists for, and an unthrottled code-guessing loop against it would make
+    the "fresh code required" guarantee hollow. Wrong *passwords* at the login page
+    count elsewhere (_login_throttle, per client), so a stranger hammering the login
+    page can no longer lock the admin out of these actions."""
     if not twofactor.is_enabled():
         return None
-    if _login_locked():
+    if _step_up_locked():
         flash("Too many incorrect attempts - try again in a few minutes.", "error")
         return redirect(url_for(redirect_endpoint))
     code = request.form.get("totp_code", "")
     secret = db.get_setting("admin_totp_secret")
     if twofactor.verify_code(secret, code):
-        _register_login_success()
+        _register_step_up_success()
         return None
-    _register_login_failure()
+    _register_step_up_failure()
     flash(failure_message, "error")
     return redirect(url_for(redirect_endpoint))
 
 
-# Global (not per-IP) login lockout: this is a single-admin app, so there's no
-# legitimate concurrent "other users" to inconvenience, and it sidesteps relying on
-# a client IP that's only trustworthy when config.BEHIND_PROXY is correctly set.
-_login_state = {"failures": 0, "locked_until": 0.0}
-LOGIN_LOCKOUT_THRESHOLD = 5
-LOGIN_LOCKOUT_SECONDS = 300
-
-
-def _login_locked():
-    return time.time() < _login_state["locked_until"]
-
-
-def _register_login_failure():
-    _login_state["failures"] += 1
-    if _login_state["failures"] >= LOGIN_LOCKOUT_THRESHOLD:
-        _login_state["locked_until"] = time.time() + LOGIN_LOCKOUT_SECONDS
-        _login_state["failures"] = 0
-
-
-def _register_login_success():
-    _login_state["failures"] = 0
-    _login_state["locked_until"] = 0.0
-
-
-# Global (not per-IP, same reasoning as _login_state above) rate limit on the
-# public "report a problem" form (see the /report route) - this is the app's first
-# public-facing POST route besides /admin/login, so it needs its own light
-# anti-abuse rather than relying on the /admin/-scoped CSRF hook, which doesn't
-# apply here. No external rate-limiting library is pulled in just for this one
-# route - a hand-rolled counter is enough for a personal single-server app.
-_report_state = {"count": 0, "window_start": 0.0}
-REPORT_RATE_LIMIT = 10
+# The public "report a problem" form's anti-abuse limit (see the /report route), next
+# to its honeypot and minimum fill time. Per client, so one person flooding it no
+# longer silences it for everyone; the global budget is the backstop against a flood
+# from many addresses. No external rate-limiting library for one route.
+REPORT_RATE_LIMIT = 5                 # per client per window
+REPORT_GLOBAL_RATE_LIMIT = 30         # everyone together per window
 REPORT_RATE_WINDOW_SECONDS = 3600
 REPORT_MIN_SECONDS_TO_FILL = 3
+_report_throttle = throttle.Limiter(REPORT_RATE_LIMIT, REPORT_RATE_WINDOW_SECONDS,
+                                    global_limit=REPORT_GLOBAL_RATE_LIMIT)
 
 
 def _report_rate_limited():
-    now = time.time()
-    if now - _report_state["window_start"] > REPORT_RATE_WINDOW_SECONDS:
-        _report_state["window_start"] = now
-        _report_state["count"] = 0
-    return _report_state["count"] >= REPORT_RATE_LIMIT
+    return _report_throttle.blocked(_client())
 
 
 def _register_report_submission():
-    _report_state["count"] += 1
+    _report_throttle.hit(_client())
 
 
 # Wording aimed at the person who filed the report, not at the admin triaging it:
@@ -1073,8 +1142,11 @@ def _cached_uptime_percentages():
 
 # The 90-day strip on each public card. Same reasoning as the uptime figure above: a
 # day's bar changes at most once per check, so it is built once a minute for every
-# service rather than per request.
-_uptime_strip_cache = {"value": {}, "fetched_at": 0.0}
+# service rather than per request - and that includes its HTML. Rendering 90 <span>s
+# per service in Jinja on every request was ~77% of the public page's server time and
+# ~88% of its HTML (measured at 27 services: 16 ms -> 3.7 ms, 323 KB -> 40 KB without
+# the strips), so "html" holds each service's bars as one ready string, built here.
+_uptime_strip_cache = {"value": {}, "html": {}, "fetched_at": 0.0}
 _uptime_strip_cache_lock = threading.Lock()
 
 
@@ -1106,23 +1178,40 @@ def _build_uptime_strips(daily):
     return strips
 
 
-def _cached_uptime_strips():
+def _uptime_strip_markup(strip):
+    """One service's bars as a single HTML string. The day and figure go in `title`
+    only (the mouse tooltip, and what uptime_strip.js reads for touch and keyboard):
+    a second copy in data-label was a quarter of the page's bytes. Labels are built
+    here from dates and numbers, but escaped anyway."""
+    return Markup("".join(
+        f'<span class="uptime-strip__day {d["css"]}" title="{escape(d["label"])}"></span>'
+        for d in strip))
+
+
+def _load_uptime_strips():
+    """(strips, markup) from the cache, rebuilding both together once it is stale."""
     now = time.monotonic()
     with _uptime_strip_cache_lock:
         if (_uptime_strip_cache["fetched_at"]
                 and now - _uptime_strip_cache["fetched_at"] < UPTIME_CACHE_TTL_SECONDS):
-            return _uptime_strip_cache["value"]
+            return _uptime_strip_cache["value"], _uptime_strip_cache["html"]
     value = _build_uptime_strips(db.get_daily_history())
+    html = {sid: _uptime_strip_markup(strip) for sid, strip in value.items()}
     with _uptime_strip_cache_lock:
         _uptime_strip_cache["value"] = value
+        _uptime_strip_cache["html"] = html
         _uptime_strip_cache["fetched_at"] = now
-    return value
+    return value, html
+
+
+def _cached_uptime_strips():
+    return _load_uptime_strips()[0]
 
 
 def _enrich_services(services):
     open_reports = db.count_open_reports_by_service()
     uptimes = _cached_uptime_percentages()
-    strips = _cached_uptime_strips()
+    strips, strip_markup = _load_uptime_strips()
     service_names = {s["id"]: s["name"] for s in services}
     links_by_service = db.list_service_links_for_services([s["id"] for s in services])
     # One grouped query, and only for the services that publish their dependencies -
@@ -1133,6 +1222,7 @@ def _enrich_services(services):
         s["links"] = links_by_service[s["id"]]
         s["uptime"] = uptimes.get(s["id"])
         s["uptime_strip"] = strips.get(s["id"])
+        s["uptime_strip_html"] = strip_markup.get(s["id"])
         s["in_grace_period"] = health._within_grace_period(s)
         s["retrying"] = s["id"] in health._retry_in_progress
         s["open_reports_count"] = open_reports.get(s["id"], 0)

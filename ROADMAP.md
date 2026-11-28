@@ -300,18 +300,11 @@ The 1.9.1 audit's remaining findings, left out of that release on purpose. Each 
 a decision before code, which is why they're here rather than done. How the implemented
 ones presented is in `docs/HISTORY.md` → "The 1.9.1 security and performance audit".
 
-- **Throttling the public Jellyfin sign-in** (SEC-08). Every `/login` attempt reaches
-  Jellyfin from the portal's IP, so it can trip Jellyfin's own per-user lockout and
-  hides the attacker from anything watching Jellyfin's logs. Options: a per-username
-  cap below Jellyfin's threshold, or per-IP throttling behind the proxy, which would
-  break the "global, not per-IP" convention. **M.**
-- **Global lockout counters are reachable from the internet** (SEC-10). Five bad
-  passwords every five minutes keeps the admin out; ten junk reports an hour silences
-  `/report`. Cloudflare Access in front of `/admin/*` needs no code at all. **S (ops)
-  or M (code).**
-- **Drop `'unsafe-inline'` from the CSP** (SEC-14). Needs the four inline scripts moved
-  to files and the remaining `on*=` handlers converted, then a real-browser pass over
-  every page. **M.**
+- **A per-username cap on the public Jellyfin sign-in** (SEC-08). Since 2.0.1 `/login`
+  is throttled per client address (`throttle.py`), but every attempt still reaches
+  Jellyfin from the portal's IP, so one username guessed from many addresses can trip
+  Jellyfin's own per-user lockout and hides the attacker from Jellyfin's logs. A
+  per-username cap below Jellyfin's threshold would close that. **S.**
 - **Signed releases** (SEC-16). Integrity checks protect the transfer, not the
   publisher; a detached signature with the public key in the repo would. **M.**
 - **Scope for the Games Portal notify key** (SEC-17). A leaked key can message any user
@@ -320,6 +313,42 @@ ones presented is in `docs/HISTORY.md` → "The 1.9.1 security and performance a
 - **Incident retention.** Auto-incidents are never pruned; a flapping service adds one
   per flap. v1.9.1 indexed the lookup but kept everything. **S**, once a retention
   period is chosen.
+
+## Left open from the 2.0.1 audit (2026-11-28)
+
+The 2.0.1 audit ranked its findings #S (security) and #P (performance); what shipped is
+in `docs/HISTORY.md` → "Security and performance audit". These were left out on
+purpose - each needs a decision, or is too small to matter yet. The CSP and signed
+releases are the SEC-16 item above (the CSP one, SEC-14, shipped in 2.0.1). A TOTP replay guard (#S5) is **not**
+planned: it was built once and removed at the owner's request (`auth-and-accounts.md`).
+
+- **With 2FA off, a session cookie alone reaches every step-up action** (backup
+  download, restore, update, host restart): `_require_totp()` lets them through. A
+  password prompt in its place would close it; turning on 2FA already does. **M**, and a
+  UX decision.
+- **No absolute admin session lifetime.** The idle timeout slides, so a cookie in
+  regular use never expires until the epoch rotates. A login timestamp with a maximum
+  age (a week?) checked next to the idle one. **S.**
+- **The pending TOTP secret travels in the session cookie** during enrolment - signed,
+  not encrypted, so readable by whoever holds the cookie (who already has the session).
+  Keeping it server-side would be tidier. **S.**
+- **The report form's fill-time stamp is replayable** (it lives in the cookie). Since
+  2.0.1 a replay only spends that client's own budget. **S.**
+- **`PORTAL_HOST` defaults to `0.0.0.0`**, so behind a same-host tunnel the port is still
+  open on the LAN. Changing the default breaks LAN and Docker installs; the docs say to
+  set `127.0.0.1` behind a tunnel. A decision, not a bug.
+- **Flask re-sends the session cookie on every request** (`SESSION_REFRESH_EACH_REQUEST`,
+  on by default for permanent sessions), which makes `SESSION_TOUCH_INTERVAL_SECONDS`'s
+  "only re-sign once a minute" moot. Setting it to False would need the idle-timeout
+  touch to keep Max-Age moving. **S.**
+- **Small performance items, all S:** the health check opens a new connection per check
+  (no keep-alive), so `response_ms` includes the TLS handshake - but reusing connections
+  changes what "slow" measures, so ask first; the health loop sleeps a full interval
+  *after* each cycle, so its real period drifts by the cycle's length; `/api/status`
+  and the badges carry no ETag; a public page makes ~20 single-row settings reads that
+  one per-request read would cover; the uptime strips are still ~230 KB of HTML at 27
+  services, which a compact encoding drawn by `uptime_strip.js` would shrink further if a
+  kiosk or a phone ever struggles with it.
 
 ## Known issues to investigate
 
@@ -362,10 +391,6 @@ entry exists rather than a guess at a fix.
 Found by the review of the 2.0.0 pull requests or by the owner's test of the release
 candidates, none of them blocking. All **S**.
 
-- **A service deleted during its own check logs an ERROR with a traceback** (`FOREIGN KEY
-  constraint failed` in `db.record_check_result()`). Recognise the case in
-  `health._check_and_record_service()` and log one INFO line instead. Seen once on the real
-  install (`docs/HISTORY.md`, "2.0.0-rc.2 on the same install").
 - **A visitor whose session ends while `/media` is open sees "(retrying)" forever.** The
   fragment answers 404 and `static/js/public_refresh.js` just retries. A reload on 401/403/404
   fixes it, but a test forbids `location.reload` in that script on purpose
@@ -437,6 +462,21 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   `email` field when an imported account has none), an unreachable service logging a
   traceback that read like a portal crash, a stray `</div>` that closed the settings
   form early, and window times rendering in the wrong timezone.
+
+**v2.0.1** (2026-11-28) - the 2.0.1 security and performance audit
+- Sign-in lockouts and the report-form limit per client instead of process-wide (no more
+  locking the admin out from outside), with the 2FA step-ups on their own budget.
+- Unlinked visitors can no longer request through Seerr as its admin; the restore route
+  no longer reads anonymous 128 MB uploads; enabling 2FA needs the password; 12-character
+  admin passwords; HSTS with `PORTAL_FORCE_HTTPS_COOKIES`.
+- `PORTAL_BEHIND_PROXY` actually works under waitress now.
+- A service deleted during its own check logs one INFO line instead of an ERROR with a
+  FOREIGN KEY traceback.
+- The CSP no longer allows inline scripts (SEC-14): every script is a file, and a
+  convention test keeps templates free of inline `<script>` and `on*=`.
+- Public page about 2.3x cheaper to render (cached uptime strips), the database about
+  half the size (a dead index dropped), disks and CPU no longer read or blocked inside
+  requests, and health-check alerts sent off the check worker.
 
 ## Overall take
 

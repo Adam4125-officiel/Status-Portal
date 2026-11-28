@@ -258,6 +258,10 @@ LEGACY_HISTORY_RETENTION_DAYS = 90
 
 # Sums status_history into status_daily for every UTC day after the one given ('' = all
 # of them). ON CONFLICT DO NOTHING: a day that already has its row is never recounted.
+# The two parameters are that day and the day after it: `checked_at >= <day after>` says
+# the same as the substr() test for an ISO timestamp, but unlike it can use
+# idx_status_history_checked, so the top-up every start does reads a few rows instead of
+# the whole table.
 _STATUS_DAILY_FROM_HISTORY_SQL = """
     INSERT INTO status_daily (service_id, day, checks, down_checks, maintenance_checks,
                               avg_response_ms, response_samples)
@@ -267,6 +271,7 @@ _STATUS_DAILY_FROM_HISTORY_SQL = """
            AVG(response_ms), COUNT(response_ms)
     FROM status_history
     WHERE service_id IN (SELECT id FROM services) AND substr(checked_at, 1, 10) > ?
+          AND checked_at >= ?
     GROUP BY service_id, substr(checked_at, 1, 10)
     ON CONFLICT (service_id, day) DO NOTHING
 """
@@ -295,16 +300,54 @@ def _backfill_status_daily(conn, is_new_install=False):
                     (STATUS_DAILY_BACKFILLED_SETTING,)).fetchone():
         newest_day = conn.execute("SELECT MAX(day) FROM status_daily").fetchone()[0]
         if newest_day:
+            day_after = (datetime.fromisoformat(newest_day) + timedelta(days=1)).date().isoformat()
             with conn:
-                conn.execute(_STATUS_DAILY_FROM_HISTORY_SQL, (newest_day,))
+                conn.execute(_STATUS_DAILY_FROM_HISTORY_SQL, (newest_day, day_after))
         return
     with conn:
-        conn.execute(_STATUS_DAILY_FROM_HISTORY_SQL, ("",))
+        conn.execute(_STATUS_DAILY_FROM_HISTORY_SQL, ("", ""))
         if not is_new_install:
             conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                          (HISTORY_RETENTION_SETTING, str(LEGACY_HISTORY_RETENTION_DAYS)))
         conn.execute("INSERT INTO settings (key, value) VALUES (?, '1') "
                      "ON CONFLICT(key) DO NOTHING", (STATUS_DAILY_BACKFILLED_SETTING,))
+
+
+# Indexes an earlier version created and nothing reads any more. Each one still costs a
+# write on every insert and pages in every backup, so init_db() drops them.
+#
+# idx_status_history_service_checked (service_id, checked_at, status) backed the per-
+# service uptime count, which has read status_daily since the daily aggregates. It had
+# become the biggest object in the file - 28 MB against a 15 MB table for 14 days of
+# 27 services - and was updated on every health check (docs/HISTORY.md -> "A 28 MB
+# index nothing read").
+RETIRED_INDEXES = ("idx_status_history_service_checked",)
+
+
+def _drop_retired_indexes(conn):
+    """Drops RETIRED_INDEXES, then VACUUMs once if any was actually there.
+
+    Dropping only moves the pages to SQLite's free list; the file (and every backup of
+    it, the backup API copies free pages too) stays the same size until a VACUUM. That
+    runs here, at start-up before any thread touches the database, and only on the
+    start that removed something - never again after. It needs about the database's
+    size in free disk space and takes a few seconds on a large file; if it fails, the
+    database is untouched and simply stays its old size."""
+    existing = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+    dropped = [name for name in RETIRED_INDEXES if name in existing]
+    if not dropped:
+        return
+    for name in dropped:
+        conn.execute(f"DROP INDEX IF EXISTS {name}")
+    conn.commit()
+    try:
+        conn.execute("VACUUM")
+    except sqlite3.Error:
+        _logger.exception("Dropped retired index(es) %s but could not VACUUM; the file "
+                          "keeps its size until a later VACUUM", ", ".join(dropped))
+        return
+    _logger.info("Dropped retired index(es) %s and compacted the database", ", ".join(dropped))
 
 
 def _clean_non_email_contacts(conn):
@@ -851,13 +894,9 @@ def init_db():
     # public page load. Unindexed, that was a full scan of the whole table per page.
     # The uptime figures now come from status_daily instead.
     for ddl in (
-        # status is in the index, not just the two lookup columns, so a per-service
-        # count over a time range is answered from the index alone (a COVERING INDEX).
-        # Measured 131ms -> 43ms over 30 days of history for 17 services, back when
-        # get_uptime_percentages() ran that count. A (service_id, checked_at) index is
-        # a prefix of this one, so this replaces it rather than sitting alongside it.
-        "CREATE INDEX IF NOT EXISTS idx_status_history_service_checked "
-        "ON status_history (service_id, checked_at, status)",
+        # status_history has one index only, on checked_at: the retention prune and the
+        # start-up top-up of status_daily both read a time range. Nothing reads it per
+        # service any more - see _drop_retired_indexes() below.
         "CREATE INDEX IF NOT EXISTS idx_status_history_checked "
         "ON status_history (checked_at)",
         "CREATE INDEX IF NOT EXISTS idx_service_links_service ON service_links (service_id)",
@@ -921,6 +960,7 @@ def init_db():
 
     _backfill_status_daily(conn, is_new_install)
     _clean_non_email_contacts(conn)
+    _drop_retired_indexes(conn)
 
     # Seed defaults if empty
     if c.execute("SELECT COUNT(*) FROM info_page").fetchone()[0] == 0:

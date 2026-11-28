@@ -81,7 +81,12 @@
   not just that the tests passed. Two real problems have been found that way and by no
   other means: restore tests writing real safety snapshots into the developer's own
   `instance/db_backups/` (they now monkeypatch `DB_SAFETY_BACKUP_DIR`), and every
-  database restore orphaning `-wal`/`-shm` sidecars. `ls instance/` costs nothing.
+  database restore orphaning `-wal`/`-shm` sidecars. `ls instance/` costs nothing. Since
+  2.0.1 a test run should leave **no** `instance/` at all: `tests/conftest.py` sets
+  `PORTAL_SECRET_KEY` before anything imports `config` (which otherwise writes
+  `instance/secret_key`) and points the default `db.DB_PATH` at a throwaway file, so a
+  thread that outlives its test (a `notify_async()` alert) can't read or create the real
+  `instance/portal.db`.
 - Clean up after smoke testing: remove any `instance/portal.db` created during a test
   run, and any cookie jars, before finishing — don't leave a test admin password or
   fake data sitting in what could become the user's real database.

@@ -72,7 +72,9 @@
   </div>
   <div class="field">
     <label for="new_password">New password</label>
-    <input type="password" id="new_password" name="new_password" required>
+    <input type="password" id="new_password" name="new_password" required
+           minlength="{{ min_admin_password_length }}" autocomplete="new-password">
+    <div class="field-hint">At least {{ min_admin_password_length }} characters.</div>
   </div>
   <div class="field">
     <label for="confirm_password">Confirm new password</label>
@@ -102,7 +104,7 @@
   {% if key %}
   <div class="field">
     <label for="{{ field }}">{{ label }}</label>
-    <input type="text" id="{{ field }}" value="{{ key }}" readonly onclick="this.select()">
+    <input type="text" id="{{ field }}" value="{{ key }}" readonly data-select-on-click>
     <div class="field-hint">{{ hint }} Regenerating stops the old key immediately.</div>
   </div>
   {% else %}

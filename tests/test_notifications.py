@@ -365,7 +365,7 @@ def test_recipient_input_is_normalised_like_the_discord_id_lists(raw, expected):
 
 
 def test_the_admin_page_saves_recipients(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/notifications",
                  data={"recipients": "one@example.invalid\ntwo@example.invalid"},
                  follow_redirects=True)

@@ -2566,3 +2566,136 @@ deleted while its check was in flight (the owner had been trying TCP checks, who
 on a closed port is 5 s, which widens that window); this was not confirmed with the owner.
 The transaction rolled back, nothing was written, and the loop carried on. The foreign key
 was already enforced in 1.12.2, so the race is older than this release.
+
+## Security and performance audit (2026-11-28, 2.0.1)
+
+A read-only audit of 2.0.0 ranked findings as #S (security) and #P (performance); the
+fixes below each landed as their own commit.
+
+- **The restore route's pre-auth upload limit (#S3).** `_allow_large_upload_for_restore`
+  raised the body limit to 128 MB for every POST to `/admin/about/restore-db`, signed in
+  or not, and `_check_csrf` then parsed the whole multipart body (spooled to a temp file)
+  before answering 400. Shown on a scratch copy: an anonymous 20 MB POST was read in full
+  and refused with 400 after ~120 ms, while every other admin route answered 413 at once.
+  The limit is now raised only for a signed-in admin, after the session hooks.
+- **Unlinked Seerr requests ran as the admin (#S1).** A visitor with no Seerr link got
+  their request sent without `userId` - "unattributed" - which Seerr treats as a request
+  from the API key's owner, i.e. its admin: auto-approved, no quota. Any signed-in
+  Jellyfin user who had never used Seerr could start downloads nobody approved. Such a
+  request is now refused with a message saying how to get linked. Read from the code and
+  Seerr's request handling; not reproduced against a real Seerr.
+- **Anyone could lock the admin out (#S2).** The admin login lockout, the visitor
+  sign-in lockout and the report-form limit were single process-wide counters. Five wrong
+  passwords from a stranger (after one GET for a CSRF token) locked the admin's login for
+  five minutes, repeatable forever - and because `_require_totp()` shared that counter,
+  also every 2FA step-up (restart, update, backup) of an admin already signed in. Ten
+  anonymous reports an hour silenced the report form for everybody. The counters were
+  also unlocked, so a burst of parallel guesses could all pass the "locked?" check before
+  any was counted. `throttle.py` now gives each client its own budget with a larger
+  global backstop, and code guesses have their own step-up budget that only someone with
+  the password or a session can reach. Per client only means per visitor with
+  `PORTAL_BEHIND_PROXY=true` behind a tunnel; otherwise it behaves like the old counter.
+- **2FA enrolment needed no password (#S4).** With 2FA off, a stolen admin cookie could
+  enrol the thief's authenticator at `/admin/2fa/enable`; enabling rotates the session
+  epoch and keeps only the caller's session, so the real admin was signed out and their
+  password no longer got them back in. The form now asks for the current password.
+  (With 2FA off, a cookie alone still reaches the step-up actions - `_require_totp()`
+  lets them through by design; the Security page's "turn on 2FA" finding is the answer
+  to that, not a password prompt on every action.)
+- **Password floor and HSTS (#S9, #S11).** New admin passwords need 12 characters
+  (was 6); an existing one keeps working. `Strict-Transport-Security` is now sent when
+  `PORTAL_FORCE_HTTPS_COOKIES=true`, and only then.
+- **Uptime strips rendered on every request (#P1).** At 27 services the 90-day strips
+  were 2 430 `<span>`s rendered by Jinja on every page load and every silent refresh,
+  each carrying its label twice (`title` and `data-label`): ~77% of the server time
+  (16 ms of the page's, 3.7 ms without them) and ~88% of the HTML (323 KB). The bars
+  are now built once per 60 s cache refresh and the duplicate attribute is gone:
+  6.8 ms and 233 KB (11 KB gzipped) on the same seeded scratch database. Not checked in
+  a real browser: the touch/keyboard readout now reads `title` instead of `data-label`.
+- **A 28 MB index nothing read (#P2).** `idx_status_history_service_checked` backed the
+  per-service uptime count until the daily aggregates took over; since then nothing read
+  it, but every health check still updated it. On a seeded scratch database (14 days, 27
+  services) it was 28 MB against a 15 MB table. It is now dropped at start-up, followed by
+  one VACUUM: that database went from 59 MB to 28 MB, in 0.23 s here (expect seconds on a
+  large file on a spinning disk). The start-up top-up of `status_daily` had been relying
+  on it - its `substr()` filter can't use the date index - so it gained a plain
+  `checked_at` bound and now reads by date instead of scanning.
+- **Disk usage read inside the request (#P3).** `get_resource_snapshot()` called
+  `psutil.disk_partitions()` and `disk_usage()` for every volume on every call, which
+  includes the Server tab, the kiosk, the device API and the main page whenever the
+  high-load badge is on. On Windows a spun-down disk or a mapped drive that went away
+  can hold that for seconds. The loop now refreshes disks on its own thread each tick
+  and requests read the result; a refresh that is stuck leaves callers on the last
+  reading instead of waiting with it. Unit-tested with a deliberately slow fake; not
+  checked against a real sleeping or disconnected drive.
+- **Alerts sent from the check worker (#P4).** The incident, TLS and low-disk alerts
+  called `notifications.notify()` on the health-check worker itself, so a slow webhook
+  or SMTP relay (three channels in a row, 5-10 s timeouts each) held a check slot when
+  many services fail together, which is when alerts come in bursts. They now use
+  `notify_async()`, as maintenance already did. The tests for those paths patched
+  `notify`; they now capture `notify_async` directly - one of them,
+  `test_maintenance_events_fire_notifications`, had only been passing because the
+  notification thread happened to finish before the assertion.
+- **Static files paid for the database (#P4, second half).** Every CSS/JS/logo request
+  went through `_open_scoped_db` (a SQLite connection) and, for a signed-in browser, the
+  session-timeout hooks' settings reads. They skip static requests now.
+- **waitress stripped the proxy headers (found while verifying #S2).** Driving the real
+  server under waitress with `PORTAL_BEHIND_PROXY=true`, a stranger's five wrong
+  passwords from one `X-Forwarded-For` address locked out a sign-in from another. In
+  process (Flask's test client) the throttle keyed on the forwarded address correctly;
+  under waitress it never saw it. waitress 3.x clears X-Forwarded-For/-Proto/-Host/-Port/
+  -By and Forwarded unless a `trusted_proxy` is configured, so ProxyFix had nothing to
+  read: `PORTAL_BEHIND_PROXY` had never worked under `serve_waitress.py`, every visitor
+  behind a tunnel was 127.0.0.1, the Security page's "proxy headers arrived" finding
+  could not fire, and first-run setup's local-only rule could be passed through a proxy
+  that sends only X-Forwarded-For (a Cloudflare tunnel also sends `CF-Connecting-IP`,
+  which waitress keeps, so it was still refused there). `serve_waitress.py` now starts
+  waitress with `clear_untrusted_proxy_headers=False`; ProxyFix stays the only thing
+  that trusts the headers, and only with `PORTAL_BEHIND_PROXY=true`.
+- **The CPU sample that never got published (found while verifying #P1).** Measuring
+  the real server right after a start, every request to a page that takes a resource
+  snapshot (the main page with the high-load badge on, the Server tab, the kiosk) took
+  ~212 ms, for as long as requests kept coming - 36 of 36 slow over 8 s, median 223 ms,
+  reproduced on the untouched 2.0.0 code. The 0.2 s blocking fallback moved
+  `_CPU_CACHE["sampled_at"]` each time, so the loop's next window was always shorter than
+  the second it needs before it publishes, the cache stayed empty and the next request
+  fell back again. With a loop running, the fallback now publishes its own reading: 793
+  requests in the same 8 s, none slow, median 10 ms. After a restart this hit anyone with
+  a kiosk or a few open tabs; with sparse traffic it cleared itself.
+- **Inline scripts out of the CSP (rc.2, SEC-14 from the 1.9.1 audit).** `script-src`
+  allowed `'unsafe-inline'` for four small inline scripts (the pre-paint theme switch,
+  two `PORTAL_REFRESH_SECONDS` globals, `PORTAL_SIGNED_IN`) and three `onclick=
+  "this.select()"` on the API-key fields. They became `theme_boot.js`, `data-*` attributes
+  on the consuming script's tag, and `select_on_click.js`; `script-src` is now `'self'`.
+  Checked in Chromium (Playwright) on every public page, all 32 admin GET pages, the
+  visitor sign-in, `/account` and `/search`: no console error, no CSP violation, and each
+  moved behaviour still works - the saved theme applies before paint, the toggle switches
+  and syncs to the account only for a signed-in visitor, the public fragment polls (and
+  not on an opted-out page), `/admin/resources` reloads on its interval, the key fields
+  select on click. The same run finally exercised the uptime strip readout from #P1
+  (keyboard and pointer both show the day from `title`). Proved the check can fail: an
+  injected `<img onerror=...>` was blocked and reported as a `script-src-attr` violation.
+- **The deleted-service traceback (rc.2, left over from 2.0.0).** The `FOREIGN KEY
+  constraint failed` ERROR from the rc.1 Windows log is now recognised: when
+  `record_check_result()` raises `IntegrityError` and the service no longer exists,
+  `_check_and_record_service()` logs `service '...' was deleted during its check; result
+  discarded` at INFO. Reproduced in a test by deleting the service inside a mocked check;
+  any other `IntegrityError` still logs as an error.
+- **Test runs creating files in `instance/` (rc.2).** Checking the repository after a run
+  found an empty `instance/portal.db` and an `instance/secret_key`. The key was old
+  behaviour (importing `config` writes one when `PORTAL_SECRET_KEY` is unset); the empty
+  database came from #P4: alert threads from tests that don't stub notifications ran
+  `notify()` after `isolated_db` had restored `db.DB_PATH` to the real default, and a
+  settings read created the file. `conftest.py` now sets a key and a throwaway default
+  path before importing anything; two full runs left no `instance/` behind.
+
+## 2.0.1-rc.2 on the real install, then 2.0.1 (2026-11-28)
+
+The owner skipped rc.1 and installed rc.2 on the real portal, then went through a test list
+covering the update itself (the database compaction on the first start), the proxy
+settings, the public page (uptime strip hover and tap readout, the silent refresh, the
+theme), the admin pages with password and 2FA, a 2FA step-up, the test notification and a
+Seerr request, and reported that everything works. 2.0.1 is rc.2 with only `VERSION` and
+this note changed. Which of the optional checks (the per-client lockout from a phone on
+mobile data, an unlinked Seerr user, an incident round trip) were run was not reported.
+

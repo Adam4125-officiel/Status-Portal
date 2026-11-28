@@ -22,6 +22,19 @@ import twofactor
 import updater
 
 
+def _admin_login_locked(remote_addr="127.0.0.1"):
+    """Whether the admin password step is locked for this client. The lockout is per
+    client now, so the check needs a request (the test client's default address is
+    127.0.0.1)."""
+    with app_module.app.test_request_context(environ_base={"REMOTE_ADDR": remote_addr}):
+        return app_module._login_locked()
+
+
+def _visitor_login_locked(remote_addr="127.0.0.1"):
+    with app_module.app.test_request_context(environ_base={"REMOTE_ADDR": remote_addr}):
+        return app_module._user_login_locked()
+
+
 def db_all_incident_ids():
     """Every incident id currently in the DB, newest first - stands in for "the
     ids the page is currently displaying" in the /api/incidents/more tests."""
@@ -45,17 +58,17 @@ def test_csrf_protection_rejects_missing_or_wrong_token(isolated_db, monkeypatch
         token = _extract_csrf_token(get_resp.data)
 
         # No token at all.
-        resp = c.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+        resp = c.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
         assert resp.status_code == 400
 
         # Wrong token.
         resp = c.post("/admin/login", data={
-            "password": "testpass123", "confirm": "testpass123", "csrf_token": "wrong"})
+            "password": "testpass1234", "confirm": "testpass1234", "csrf_token": "wrong"})
         assert resp.status_code == 400
 
         # Correct token - request succeeds normally.
         resp = c.post("/admin/login", data={
-            "password": "testpass123", "confirm": "testpass123", "csrf_token": token})
+            "password": "testpass1234", "confirm": "testpass1234", "csrf_token": token})
         assert resp.status_code == 302
 
 
@@ -330,10 +343,10 @@ def test_richtext_filter():
 
 def test_first_run_password_creation(client):
     resp = client.post("/admin/login", data={"password": "short"}, follow_redirects=True)
-    assert b"at least 6 characters" in resp.data
+    assert b"at least 12 characters" in resp.data
     assert db.get_setting("admin_password_hash") is None
 
-    resp = client.post("/admin/login", data={"password": "goodpass1", "confirm": "goodpass1"})
+    resp = client.post("/admin/login", data={"password": "goodpass1234", "confirm": "goodpass1234"})
     assert resp.status_code == 302
     assert db.get_setting("admin_password_hash") is not None
 
@@ -343,7 +356,7 @@ def test_first_run_password_creation(client):
 def test_first_run_setup_is_allowed_from_this_machine_or_the_local_network(client, addr):
     """Loopback, private ranges and Tailscale (100.64.0.0/10, not "private" to
     ipaddress) are where an admin sets up their own portal from."""
-    resp = client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"},
+    resp = client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"},
                        environ_base={"REMOTE_ADDR": addr})
     assert resp.status_code == 302
     assert db.get_setting("admin_password_hash") is not None
@@ -355,7 +368,7 @@ def test_first_run_setup_is_allowed_from_this_machine_or_the_local_network(clien
 def test_first_run_setup_is_refused_from_the_internet(client, addr):
     """With a tunnel up, whoever reached a fresh install's login page first could
     claim the admin account."""
-    resp = client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"},
+    resp = client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"},
                        environ_base={"REMOTE_ADDR": addr}, follow_redirects=True)
     assert b"from this machine or your local network" in resp.data
     assert db.get_setting("admin_password_hash") is None
@@ -368,7 +381,7 @@ def test_first_run_setup_through_an_undeclared_proxy_is_refused(client, monkeypa
     visitor. Without BEHIND_PROXY a forwarding header means the real client is
     unknown, so setup is refused rather than trusting the loopback address."""
     monkeypatch.setattr(app_module.config, "BEHIND_PROXY", False)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"},
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"},
                 headers={header: "1.1.1.1"})
     assert db.get_setting("admin_password_hash") is None
 
@@ -377,32 +390,32 @@ def test_first_run_setup_behind_a_declared_proxy_uses_the_forwarded_address(clie
     """With BEHIND_PROXY, ProxyFix has already turned X-Forwarded-For into
     remote_addr, so that is what's judged - here simulated by setting it directly."""
     monkeypatch.setattr(app_module.config, "BEHIND_PROXY", True)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"},
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"},
                 headers={"X-Forwarded-For": "1.1.1.1"}, environ_base={"REMOTE_ADDR": "1.1.1.1"})
     assert db.get_setting("admin_password_hash") is None
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"},
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"},
                 headers={"X-Forwarded-For": "192.168.1.7"}, environ_base={"REMOTE_ADDR": "192.168.1.7"})
     assert db.get_setting("admin_password_hash") is not None
 
 
 def test_the_first_run_guard_does_not_affect_a_normal_login(client):
     """Once a password exists, signing in from anywhere works exactly as before."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/logout")
-    resp = client.post("/admin/login", data={"password": "testpass123"},
+    resp = client.post("/admin/login", data={"password": "testpass1234"},
                        environ_base={"REMOTE_ADDR": "1.1.1.1"}, headers={"CF-Connecting-IP": "1.1.1.1"})
     assert resp.status_code == 302
     assert client.get("/admin/services").status_code == 200
 
 
 def test_login_lockout(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/logout")
 
     for _ in range(5):
         client.post("/admin/login", data={"password": "wrong"})
 
-    resp = client.post("/admin/login", data={"password": "testpass123"}, follow_redirects=True)
+    resp = client.post("/admin/login", data={"password": "testpass1234"}, follow_redirects=True)
     assert b"Too many failed attempts" in resp.data
 
 
@@ -430,37 +443,37 @@ def test_safe_next_url_keeps_a_relative_path_intact():
 def test_admin_login_next_cannot_redirect_off_site(client):
     """/admin/login?next= used to be honoured verbatim - a genuine portal link that
     lands the admin on a look-alike page right after a real login."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     for hostile in _HOSTILE_NEXT_VALUES:
         client.post("/admin/logout")
         resp = client.post("/admin/login", query_string={"next": hostile},
-                            data={"password": "testpass123"})
+                            data={"password": "testpass1234"})
         assert resp.status_code == 302
         assert resp.headers["Location"].endswith("/admin"), hostile
 
 
 def test_admin_login_next_cannot_redirect_off_site_through_the_totp_step(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     for hostile in ("https://evil.invalid/phish", "/\\evil.invalid/x"):
         client.post("/admin/logout")
-        client.post("/admin/login", query_string={"next": hostile}, data={"password": "testpass123"})
+        client.post("/admin/login", query_string={"next": hostile}, data={"password": "testpass1234"})
         resp = client.post("/admin/login", data={"totp_code": pyotp.TOTP(secret).now()})
         assert resp.status_code == 302
         assert resp.headers["Location"].endswith("/admin"), hostile
 
 
 def test_admin_login_relative_next_is_still_honoured_on_both_paths(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/logout")
     resp = client.post("/admin/login", query_string={"next": "/admin/settings"},
-                        data={"password": "testpass123"})
+                        data={"password": "testpass1234"})
     assert resp.headers["Location"].endswith("/admin/settings")
 
     secret = _enable_totp_directly()
     client.post("/admin/logout")
     client.post("/admin/login", query_string={"next": "/admin/integrations"},
-                 data={"password": "testpass123"})
+                 data={"password": "testpass1234"})
     resp = client.post("/admin/login", data={"totp_code": pyotp.TOTP(secret).now()})
     assert resp.headers["Location"].endswith("/admin/integrations")
 
@@ -473,12 +486,12 @@ def _enable_totp_directly(secret=None):
 
 
 def test_login_with_2fa_requires_second_step(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     client.post("/admin/logout")
 
     # Correct password alone must not log in yet - a second, code-entry step follows.
-    resp = client.post("/admin/login", data={"password": "testpass123"}, follow_redirects=True)
+    resp = client.post("/admin/login", data={"password": "testpass1234"}, follow_redirects=True)
     assert b"Two-factor code" in resp.data
     resp = client.get("/admin/services")
     assert resp.status_code == 302  # still not logged in
@@ -490,10 +503,10 @@ def test_login_with_2fa_requires_second_step(client):
 
 
 def test_login_with_2fa_wrong_code_does_not_grant_access(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
     client.post("/admin/logout")
-    client.post("/admin/login", data={"password": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234"})
 
     resp = client.post("/admin/login", data={"totp_code": "000000"}, follow_redirects=True)
     assert b"Incorrect code" in resp.data
@@ -504,10 +517,10 @@ def test_login_with_2fa_wrong_code_does_not_grant_access(client):
 def test_the_2fa_step_expires_five_minutes_after_the_password(client):
     """A session that has passed the password step but not the code step used to stay
     replayable forever. Past 5 minutes the login starts over at the password."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     client.post("/admin/logout")
-    client.post("/admin/login", data={"password": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234"})
     with client.session_transaction() as sess:
         assert sess["awaiting_totp"] > 0
         sess["awaiting_totp"] = time.time() - 301
@@ -521,7 +534,7 @@ def test_the_2fa_step_expires_five_minutes_after_the_password(client):
         assert "awaiting_totp" not in sess
 
     # Inside the window the same code step still completes.
-    client.post("/admin/login", data={"password": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234"})
     assert client.post("/admin/login",
                        data={"totp_code": pyotp.TOTP(secret).now()}).status_code == 302
     assert client.get("/admin/services").status_code == 200
@@ -530,21 +543,21 @@ def test_the_2fa_step_expires_five_minutes_after_the_password(client):
 def test_login_without_2fa_stays_single_step(client):
     """Regression guard: 2FA must remain fully optional - a fresh install with it
     never touched logs in from the password step alone, same as before it existed."""
-    resp = client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    resp = client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     assert resp.status_code == 302
     resp = client.get("/admin/services")
     assert resp.status_code == 200
 
 
 def test_admin_2fa_page_shows_disabled_by_default(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/2fa")
     assert b"Disabled" in resp.data
     assert b"Strongly recommended" in resp.data
 
 
 def test_admin_2fa_enroll_and_enable_flow(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/2fa/enable")
     assert resp.status_code == 200
     assert b"<svg" in resp.data
@@ -552,7 +565,8 @@ def test_admin_2fa_enroll_and_enable_flow(client):
     with client.session_transaction() as sess:
         secret = sess["pending_totp_secret"]
 
-    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()})
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "testpass1234"})
     assert resp.status_code == 302
     assert twofactor.is_enabled() is True
 
@@ -561,9 +575,11 @@ def test_admin_2fa_enroll_and_enable_flow(client):
 
 
 def test_admin_2fa_enroll_wrong_code_does_not_enable(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.get("/admin/2fa/enable")
-    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000"}, follow_redirects=True)
+    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000",
+                                                   "current_password": "testpass1234"},
+                       follow_redirects=True)
     assert b"Incorrect code" in resp.data
     assert twofactor.is_enabled() is False
 
@@ -572,15 +588,46 @@ def test_admin_2fa_enroll_post_without_a_prior_get_does_not_crash(client):
     """Regression test for a real 500 caught by live testing: a POST to this route
     with no pending secret in the session at all (e.g. it expired between GET and
     POST, or a direct POST) used to raise a bare KeyError instead of recovering."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
-    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000"}, follow_redirects=True)
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000",
+                                                   "current_password": "testpass1234"},
+                       follow_redirects=True)
     assert resp.status_code == 200
     assert b"Incorrect code" in resp.data
     assert twofactor.is_enabled() is False
 
 
+def test_enabling_2fa_needs_the_current_password(client):
+    """A stolen session cookie alone used to be able to enrol the thief's authenticator:
+    enabling rotates the session epoch, so the real admin was signed out, and their
+    password no longer got them in without the thief's code (audit #S4). A wrong
+    password counts against the step-up budget."""
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    client.get("/admin/2fa/enable")
+    with client.session_transaction() as sess:
+        secret = sess["pending_totp_secret"]
+
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()},
+                       follow_redirects=True)
+    assert b"Incorrect password" in resp.data
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "guess"},
+                       follow_redirects=True)
+    assert b"Incorrect password" in resp.data
+    assert twofactor.is_enabled() is False
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 2
+
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
+        client.post("/admin/2fa/enable", data={"totp_code": "1", "current_password": "guess"})
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "testpass1234"},
+                       follow_redirects=True)
+    assert b"Too many incorrect attempts" in resp.data
+    assert twofactor.is_enabled() is False
+
+
 def test_admin_2fa_disable_requires_correct_code(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     resp = client.post("/admin/2fa/disable", data={"totp_code": "000000"}, follow_redirects=True)
@@ -592,16 +639,16 @@ def test_admin_2fa_disable_requires_correct_code(client):
     assert twofactor.is_enabled() is False
 
 
-def test_admin_2fa_disable_wrong_codes_share_the_login_lockout(client):
+def test_admin_2fa_disable_wrong_codes_share_the_step_up_lockout(client):
     """With a stolen session cookie this form used to be an unthrottled guessing
-    loop. Wrong codes now fill the same _login_state counter as the login page, and
-    once locked even the right code is refused."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    loop. Wrong codes now fill the same step-up budget as the login page's code step,
+    and once locked even the right code is refused."""
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/2fa/disable", data={"totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
 
     resp = client.post("/admin/2fa/disable",
                         data={"totp_code": pyotp.TOTP(secret).now()}, follow_redirects=True)
@@ -610,14 +657,14 @@ def test_admin_2fa_disable_wrong_codes_share_the_login_lockout(client):
 
 
 def test_admin_2fa_disable_success_resets_the_lockout_counter(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     client.post("/admin/2fa/disable", data={"totp_code": "000000"})
-    assert app_module._login_state["failures"] == 1
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 1
 
     client.post("/admin/2fa/disable", data={"totp_code": pyotp.TOTP(secret).now()})
     assert twofactor.is_enabled() is False
-    assert app_module._login_state["failures"] == 0
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 0
 
 
 def test_a_totp_code_used_to_log_in_also_works_for_an_immediate_step_up(client, monkeypatch):
@@ -626,11 +673,11 @@ def test_a_totp_code_used_to_log_in_also_works_for_an_immediate_step_up(client, 
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     client.post("/admin/logout")
     code = pyotp.TOTP(secret).now()
-    client.post("/admin/login", data={"password": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234"})
     assert client.post("/admin/login", data={"totp_code": code}).status_code == 302
 
     client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": code})
@@ -642,7 +689,7 @@ def test_admin_2fa_enable_is_refused_while_2fa_is_already_enabled(client):
     own authenticator: that would pass every _require_totp() step-up from then on
     and lock the real admin's device out. GET and POST are both refused, and the
     stored secret survives even a POST carrying a valid code for a planted secret."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     resp = client.get("/admin/2fa/enable")
@@ -665,7 +712,7 @@ def test_admin_host_control_step_up_2fa_blocks_without_code(client, monkeypatch)
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
 
     resp = client.post("/admin/resources/host-control", data={"action": "restart"}, follow_redirects=True)
@@ -677,7 +724,7 @@ def test_admin_host_control_step_up_2fa_allows_with_correct_code(client, monkeyp
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     resp = client.post("/admin/resources/host-control",
@@ -686,19 +733,19 @@ def test_admin_host_control_step_up_2fa_allows_with_correct_code(client, monkeyp
     assert calls == ["restart"]
 
 
-def test_require_totp_step_up_shares_the_login_lockout_counter(client, monkeypatch):
-    """_require_totp() must throttle against the same _login_state counter the
-    login page's own TOTP step uses, not accept unlimited guesses against a
-    stolen/replayed session cookie."""
+def test_require_totp_step_up_shares_the_login_code_step_budget(client, monkeypatch):
+    """_require_totp() must throttle against the same step-up budget the login page's
+    own TOTP step uses, not accept unlimited guesses against a stolen/replayed session
+    cookie."""
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
 
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
     assert calls == []
 
     resp = client.post("/admin/resources/host-control",
@@ -707,55 +754,89 @@ def test_require_totp_step_up_shares_the_login_lockout_counter(client, monkeypat
     assert calls == []
 
 
-def test_require_totp_lockout_also_blocks_the_login_page_and_vice_versa(client, monkeypatch):
-    """Deliberate shared-identity behavior (not a bug): the step-up gate and the
-    login page's TOTP step protect the same admin, so filling one lockout counter
-    locks both entry points. _login_state is process-global (not session-scoped),
-    so a second, separate client can fill it independently of the first."""
+def test_wrong_step_up_codes_lock_the_login_code_step_but_not_the_password_step(
+        client, monkeypatch):
+    """The step-up gate and the login page's code step guard the same admin identity
+    with one budget, so wrong step-up codes lock the code step too. The password step
+    is a separate, per-client budget: a cookie thief guessing codes does not lock the
+    admin out of typing their password."""
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
-
-    # Direction 1: wrong step-up attempts lock the login page too.
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_locked() is True
+    assert app_module._step_up_locked() is True
 
     other_client = app_module.app.test_client()
-    resp = other_client.post("/admin/login", data={"password": "testpass123"}, follow_redirects=True)
-    assert b"Too many failed attempts" in resp.data
+    resp = other_client.post("/admin/login", data={"password": "testpass1234"}, follow_redirects=True)
+    assert b"Too many failed attempts" not in resp.data  # the password step answers
+    resp = other_client.post("/admin/login", data={"totp_code": pyotp.TOTP(secret).now()},
+                             follow_redirects=True)
+    assert b"Too many failed attempts" in resp.data       # the code step is locked
 
-    # Direction 2: wrong login-page attempts (from a different client - the counter
-    # is global, not session-scoped) lock step-up too, even with a valid code.
-    app_module._register_login_success()
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
-        other_client.post("/admin/login", data={"password": "wrong"})
-    assert app_module._login_locked() is True
-    resp = client.post("/admin/resources/host-control",
-                        data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()}, follow_redirects=True)
-    assert b"Too many incorrect attempts" in resp.data
+
+def test_a_stranger_guessing_passwords_cannot_lock_the_admin_out(client, monkeypatch):
+    """The audit's #S2: the login lockout used to be one process-wide counter, so five
+    wrong passwords from anyone locked the admin's own login - and their 2FA step-ups -
+    for five minutes, as often as the stranger liked. Now it is per client."""
+    calls = []
+    monkeypatch.setattr(app_module.monitoring, "control_host",
+                         lambda action: calls.append(action) or (True, "Host restart command sent."))
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    secret = _enable_totp_directly()
+
+    stranger = app_module.app.test_client()
+    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD + 3):
+        stranger.post("/admin/login", data={"password": "wrong"},
+                      environ_base={"REMOTE_ADDR": "198.51.100.7"})
+    resp = stranger.post("/admin/login", data={"password": "testpass1234"}, follow_redirects=True,
+                         environ_base={"REMOTE_ADDR": "198.51.100.7"})
+    assert b"Too many failed attempts" in resp.data  # the stranger is locked out...
+
+    admin = app_module.app.test_client()
+    resp = admin.post("/admin/login", data={"password": "testpass1234"},
+                      environ_base={"REMOTE_ADDR": "192.0.2.10"})
+    assert b"Too many failed attempts" not in resp.data  # ...the admin is not
+    client.post("/admin/resources/host-control",
+                data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()})
+    assert calls == ["restart"]  # and step-ups still work
+
+
+def test_the_global_login_backstop_still_catches_a_spread_out_guessing_run(client):
+    """Per-client budgets alone would let a guesser with many addresses try forever;
+    every client's failures together still lock the login once they reach the global
+    threshold."""
+    _login_admin(client)
+    stranger = app_module.app.test_client()
+    for n in range(app_module.LOGIN_GLOBAL_LOCKOUT_THRESHOLD):
+        stranger.post("/admin/login", data={"password": "wrong"},
+                      environ_base={"REMOTE_ADDR": f"198.51.100.{n + 1}"})
+    resp = app_module.app.test_client().post(
+        "/admin/login", data={"password": "testpass1234"}, follow_redirects=True,
+        environ_base={"REMOTE_ADDR": "192.0.2.10"})
+    assert b"Too many failed attempts" in resp.data
 
 
 def test_require_totp_success_resets_the_lockout_counter(client, monkeypatch):
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: (True, "Host restart command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     client.post("/admin/resources/host-control", data={"action": "restart", "totp_code": "000000"})
-    assert app_module._login_state["failures"] == 1
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 1
 
     resp = client.post("/admin/resources/host-control",
                         data={"action": "restart", "totp_code": pyotp.TOTP(secret).now()})
     assert resp.status_code == 302
-    assert app_module._login_state["failures"] == 0
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 0
 
 
 def test_admin_2fa_reset_flag_file(client, monkeypatch, tmp_path):
     flag_path = tmp_path / "RESET_2FA"
     monkeypatch.setattr(twofactor, "RESET_FLAG_PATH", str(flag_path))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
     client.post("/admin/logout")
 
@@ -765,7 +846,7 @@ def test_admin_2fa_reset_flag_file(client, monkeypatch, tmp_path):
     assert not flag_path.exists()
 
     # Login now works in a single step again, password alone.
-    resp = client.post("/admin/login", data={"password": "testpass123"})
+    resp = client.post("/admin/login", data={"password": "testpass1234"})
     assert resp.status_code == 302
     resp = client.get("/admin/services")
     assert resp.status_code == 200
@@ -784,12 +865,12 @@ def _copy_of_session_cookie(victim):
 
 
 def test_a_password_change_revokes_every_other_admin_session(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     thief = _copy_of_session_cookie(client)
     assert thief.get("/admin/services").status_code == 200
 
-    client.post("/admin/settings", data={"current_password": "testpass123",
-                                          "new_password": "changed456", "confirm_password": "changed456"})
+    client.post("/admin/settings", data={"current_password": "testpass1234",
+                                          "new_password": "changed45678", "confirm_password": "changed45678"})
 
     resp = thief.get("/admin/services")
     assert resp.status_code == 302
@@ -799,20 +880,21 @@ def test_a_password_change_revokes_every_other_admin_session(client):
 
 
 def test_a_failed_password_change_revokes_nothing(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     thief = _copy_of_session_cookie(client)
     client.post("/admin/settings", data={"current_password": "wrong",
-                                          "new_password": "changed456", "confirm_password": "changed456"})
+                                          "new_password": "changed45678", "confirm_password": "changed45678"})
     assert thief.get("/admin/services").status_code == 200
 
 
 def test_enabling_2fa_revokes_every_other_admin_session(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     thief = _copy_of_session_cookie(client)
     client.get("/admin/2fa/enable")
     with client.session_transaction() as sess:
         secret = sess["pending_totp_secret"]
-    client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()})
+    client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                           "current_password": "testpass1234"})
     assert twofactor.is_enabled() is True
 
     assert thief.get("/admin/services").status_code == 302
@@ -820,7 +902,7 @@ def test_enabling_2fa_revokes_every_other_admin_session(client):
 
 
 def test_disabling_2fa_revokes_every_other_admin_session(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
     thief = _copy_of_session_cookie(client)
     client.post("/admin/2fa/disable", data={"totp_code": pyotp.TOTP(secret).now()})
@@ -834,7 +916,7 @@ def test_admin_logout_signs_out_only_that_browser(client):
     """A decision, not an oversight: logout clears this browser's cookie and rotates
     nothing, so the admin's other devices stay signed in. Revoking everywhere is what
     a password change is for."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     other_device = _copy_of_session_cookie(client)
     client.post("/admin/logout")
     assert client.get("/admin/services").status_code == 302
@@ -844,7 +926,7 @@ def test_admin_logout_signs_out_only_that_browser(client):
 def test_a_session_stamped_before_the_epoch_existed_survives_the_upgrade(client):
     """Upgrading must not sign anybody out: an unstamped session matches an unset
     epoch. The first rotation then revokes it like any other."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     with client.session_transaction() as sess:
         sess.pop("admin_epoch", None)
     assert db.get_setting(app_module.ADMIN_SESSION_EPOCH_SETTING) is None
@@ -862,7 +944,7 @@ def test_admin_login_starts_a_clean_session_with_a_new_csrf_token(client):
     with client.session_transaction() as sess:
         sess["csrf_token"] = "planted-before-login"
         sess["pending_totp_secret"] = "PLANTED"
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     with client.session_transaction() as sess:
         assert sess.get("csrf_token") != "planted-before-login"
         assert "pending_totp_secret" not in sess
@@ -872,10 +954,10 @@ def test_admin_login_starts_a_clean_session_with_a_new_csrf_token(client):
 def test_admin_login_and_revocation_leave_a_visitor_session_alone(client, user_auth, monkeypatch):
     """The visitor's Jellyfin sign-in is a separate identity: an admin login in the
     same browser keeps it, and so does that admin session being revoked later."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/logout")
     _sign_in(client, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234"})
     with client.session_transaction() as sess:
         assert sess["portal_user"]["id"] == "u1"
         assert sess["logged_in"] is True
@@ -895,7 +977,7 @@ def test_a_revoked_session_posting_to_admin_reaches_the_login_page_not_a_csrf_40
     monkeypatch.setitem(app_module.app.config, "TESTING", False)
     with app_module.app.test_client() as c:
         token = _extract_csrf_token(c.get("/admin/login").data)
-        c.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123",
+        c.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234",
                                      "csrf_token": token})
         token = _extract_csrf_token(c.get("/admin/settings").data)
         with app_module.app.test_request_context():
@@ -910,7 +992,7 @@ def test_admin_and_account_pages_are_never_cached(client, user_auth, monkeypatch
     """Otherwise the back button, or the next person at a shared machine, can bring an
     admin or account page back after logout."""
     assert client.get("/admin/login").headers["Cache-Control"] == "no-store"
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     for path in ("/admin", "/admin/services", "/admin/settings"):
         assert client.get(path).headers["Cache-Control"] == "no-store", path
     _sign_in(client, monkeypatch)
@@ -926,13 +1008,28 @@ def test_public_pages_and_static_files_keep_their_caching(client):
     resp.close()
 
 
+def test_a_static_file_request_opens_no_database_connection(client, monkeypatch):
+    """CSS, JS and the logo read neither the database nor the session; the hooks used
+    to open a SQLite connection (and, signed in, read two settings) for each file."""
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    opened = []
+    real_open = db._open_connection
+    monkeypatch.setattr(db, "_open_connection", lambda: opened.append(1) or real_open())
+    resp = client.get("/static/css/style.css")
+    assert resp.status_code == 200
+    resp.close()
+    assert opened == []
+    assert client.get("/admin/services").status_code == 200  # the session still works
+    assert opened
+
+
 def test_before_request_hooks_keep_their_order():
     """Two of these depend on running before _check_csrf (see their docstrings), and
     the revocation check lives inside _enforce_session_timeout for that reason. A new
     hook is a deliberate edit here."""
     assert [f.__name__ for f in app_module.app.before_request_funcs[None]] == [
-        "_open_scoped_db", "_allow_large_upload_for_restore", "_enforce_session_timeout",
-        "_enforce_user_session", "_check_csrf"]
+        "_open_scoped_db", "_enforce_session_timeout", "_enforce_user_session",
+        "_allow_large_upload_for_restore", "_check_csrf"]
 
 
 def test_auto_incident_lifecycle_opens_and_resolves(isolated_db):
@@ -989,7 +1086,7 @@ def test_integration_auto_incident_opens_even_when_previous_reachable_was_alread
 
 
 def test_admin_service_edit_persists_auto_incident_toggle(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     # Unchecking the box in the form (i.e. omitting it from POST data) should turn it off.
@@ -1005,7 +1102,7 @@ def test_admin_service_edit_persists_auto_incident_toggle(client):
 
 
 def test_admin_service_edit_persists_slow_threshold_and_grace_period(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     client.post(f"/admin/services/{sid}/edit", data={
@@ -1027,7 +1124,7 @@ def test_admin_service_edit_persists_slow_threshold_and_grace_period(client):
 
 
 def test_admin_service_edit_persists_retry_settings(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     client.post(f"/admin/services/{sid}/edit", data={
@@ -1078,7 +1175,7 @@ def test_404_renders_custom_error_page(client):
 
 
 def test_wizard_combined_creates_service_and_linked_integration(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/new/combined", data={
         "name": "Sonarr", "icon": "📺", "description": "TV automation",
         "url": "http://localhost:1", "group_name": "Media",
@@ -1099,7 +1196,7 @@ def test_wizard_combined_form_prefills_service_defaults(client):
     name/icon/description/url/group_name, so the configured Service defaults were
     never reachable from it at all (db.create_service() silently fell back to its
     own hardcoded literals instead)."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/monitoring", data={
         "service_default_slow_threshold_ms": "1500", "service_default_retry_count": "2",
     })
@@ -1115,7 +1212,7 @@ def test_wizard_combined_form_prefills_run_target_and_visibility_defaults(client
     were added to the main service form and Service defaults but initially forgotten
     on the wizard, exactly the class of bug the two regression tests above already
     guard against for the original field set - same fix, same shape."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/monitoring", data={
         "service_default_run_target": "host",
         "service_default_show_run_target_public": "on",
@@ -1130,7 +1227,7 @@ def test_wizard_combined_form_prefills_run_target_and_visibility_defaults(client
 
 
 def test_admin_service_new_form_prefills_run_target_and_visibility_defaults(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/monitoring", data={
         "service_default_run_target": "host",
         "service_default_show_run_target_public": "on",
@@ -1143,7 +1240,7 @@ def test_admin_service_new_form_prefills_run_target_and_visibility_defaults(clie
 
 
 def test_admin_settings_general_saves_run_target_and_visibility_defaults(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/monitoring", data={
         "service_default_run_target": "vm:VM-Media02",
         "service_default_show_run_target_public": "on",
@@ -1162,7 +1259,7 @@ def test_wizard_combined_applies_configured_service_defaults_on_create(client):
     settings section - i.e. the server-prefilled default values, untouched by the
     admin - must land on the created service, not app.py's/db.py's own hardcoded
     fallbacks."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/monitoring", data={
         "service_default_slow_threshold_ms": "1500", "service_default_startup_grace_seconds": "30",
         "service_default_retry_count": "3", "service_default_retry_interval_seconds": "15",
@@ -1187,7 +1284,7 @@ def test_wizard_combined_full_advanced_fields_are_saved(client):
     """The wizard must expose (and actually persist) every field the plain 'New
     service' form and the 'New integration' form have, not just the original
     subset - including the fields with no configured-default counterpart."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/new/combined", data={
         "name": "Prowlarr", "icon": "🔍", "description": "Indexer manager",
         "url": "http://localhost:3", "group_name": "Media",
@@ -1430,7 +1527,7 @@ def test_merge_dependency_health_passes_through_with_no_dependencies():
 
 
 def test_admin_service_edit_saves_dependencies(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     seerr_id = db.create_service({"name": "Seerr", "url": ""})
     radarr_id = db.create_service({"name": "Radarr", "url": ""})
     sonarr_id = db.create_service({"name": "Sonarr", "url": ""})
@@ -1449,7 +1546,7 @@ def test_admin_service_edit_saves_dependencies(client):
 def test_a_junk_dependency_id_is_skipped_not_a_500(client):
     """Same skip-what-isn't-an-id rule as before, but "²" used to pass isdigit() and
     then fail int() with a 500."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     seerr_id = db.create_service({"name": "Seerr", "url": ""})
     radarr_id = db.create_service({"name": "Radarr", "url": ""})
     resp = client.post(f"/admin/services/{seerr_id}/edit", data={
@@ -1497,7 +1594,7 @@ def test_linked_integration_reachable_ignores_hidden_integration(isolated_db):
 
 
 def test_admin_service_form_saves_api_health_mode(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/services/new", data={
         "name": "Sonarr", "status": "operational", "api_health_mode": "down",
     })
@@ -1507,7 +1604,7 @@ def test_admin_service_form_saves_api_health_mode(client):
 
 
 def test_admin_service_form_saves_public_visibility_checkboxes(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/services/new", data={
         "name": "Overseerr", "url": "", "run_target": "host",
         "show_run_target_public": "on", "show_dependencies_public": "on",
@@ -1548,7 +1645,7 @@ def test_enrich_services_exposes_run_target_and_dependencies_only_when_opted_in(
 
 
 def test_public_page_renders_run_target_and_dependencies_when_opted_in(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     radarr_id = db.create_service({"name": "Radarr", "url": ""})
     seerr_id = db.create_service({
         "name": "Seerr", "url": "", "run_target": "host",
@@ -1597,8 +1694,6 @@ def test_report_problem_post_creates_report_and_notifies(client, monkeypatch):
     sid = db.list_services()[0]["id"]
 
     client.get(f"/report?service_id={sid}")  # sets the anti-spam timing session value
-    app_module._report_state["window_start"] = 0.0
-    app_module._report_state["count"] = 0
     with client.session_transaction() as sess:
         sess["report_form_rendered_at"] = time.time() - 10
 
@@ -1633,8 +1728,9 @@ def test_report_problem_rejects_too_fast_submission(client):
 
 
 def test_report_problem_rate_limit(client, monkeypatch):
-    monkeypatch.setattr(app_module, "_report_state", {"count": 0, "window_start": time.time()})
-    monkeypatch.setattr(app_module, "REPORT_RATE_LIMIT", 2)
+    monkeypatch.setattr(app_module, "_report_throttle",
+                        app_module.throttle.Limiter(2, app_module.REPORT_RATE_WINDOW_SECONDS,
+                                                    global_limit=100))
     for n in range(2):
         with client.session_transaction() as sess:
             sess["report_form_rendered_at"] = time.time() - 10
@@ -1649,7 +1745,7 @@ def test_report_problem_rate_limit(client, monkeypatch):
 
 def test_admin_reports_page_lists_and_updates_status(client):
     db.create_problem_report("Something broke", "", None)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/reports")
     assert resp.status_code == 200
     assert b"Something broke" in resp.data
@@ -1662,7 +1758,7 @@ def test_admin_reports_page_lists_and_updates_status(client):
 
 def test_admin_reports_unread_badge_shows_in_nav(client):
     db.create_problem_report("Unread one", "", None)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     html = client.get("/admin/services").data.decode()
     assert 'class="nav-badge"' in html
     assert ">1<" in html
@@ -1754,6 +1850,26 @@ def test_api_status_publishes_only_the_allow_listed_keys(client):
     assert set(row) - {"check_url", "check_type", "run_target"} <= routes_api._API_SERVICE_KEYS
 
 
+def test_hsts_is_sent_only_once_https_cookies_are_switched_on(client, monkeypatch):
+    """On a plain-HTTP LAN install HSTS would lock browsers out of its http:// address,
+    so it follows the same switch that marks the cookie Secure."""
+    assert "Strict-Transport-Security" not in client.get("/").headers
+    monkeypatch.setattr(app_module.config, "FORCE_HTTPS_COOKIES", True)
+    hsts = client.get("/").headers["Strict-Transport-Security"]
+    assert hsts == f"max-age={app_module.HSTS_MAX_AGE_SECONDS}"
+    assert "includeSubDomains" not in hsts
+
+
+def test_first_run_rejects_a_password_shorter_than_the_minimum(client):
+    short = "x" * (app_module.MIN_ADMIN_PASSWORD_LENGTH - 1)
+    resp = client.post("/admin/login", data={"password": short, "confirm": short},
+                       follow_redirects=True)
+    assert f"at least {app_module.MIN_ADMIN_PASSWORD_LENGTH} characters".encode() in resp.data
+    assert db.get_setting("admin_password_hash") is None
+    ok = "x" * app_module.MIN_ADMIN_PASSWORD_LENGTH
+    assert client.post("/admin/login", data={"password": ok, "confirm": ok}).status_code == 302
+
+
 def test_security_headers_cover_base_uri_forms_objects_and_browser_features(client):
     resp = client.get("/")
     csp = resp.headers["Content-Security-Policy"]
@@ -1842,7 +1958,7 @@ def test_grouped_lookups_return_what_the_per_item_ones_did(isolated_db):
 def test_admin_report_create_incident(client):
     sid = db.list_services()[0]["id"]
     rid = db.create_problem_report("Jellyfin login is broken", "", sid)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post(f"/admin/reports/{rid}/create-incident")
     assert resp.status_code == 302
@@ -1855,7 +1971,7 @@ def test_admin_report_create_incident(client):
 
 def test_admin_report_delete(client):
     rid = db.create_problem_report("To delete", "", None)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post(f"/admin/reports/{rid}/delete")
     assert resp.status_code == 302
     assert db.get_problem_report(rid) is None
@@ -1876,7 +1992,7 @@ def test_public_service_card_hides_report_button_when_disabled_for_service(clien
 
 
 def test_admin_maintenance_window_crud(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     resp = client.post("/admin/maintenance/new", data={
@@ -1909,14 +2025,14 @@ def test_admin_maintenance_new_form_has_no_services_preselected(client):
     """Regression test for the operator-precedence bug where the "new" form's
     checkbox/option list defaulted every service to selected/checked regardless
     of what the admin actually wanted (see admin_maintenance_form.html)."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/maintenance/new")
     assert resp.status_code == 200
     assert _checked_service_checkbox_values(resp.data.decode()) == set()
 
 
 def test_admin_maintenance_edit_form_preselects_only_its_own_services(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     services = db.list_services()
     s1 = services[0]["id"]
 
@@ -1931,7 +2047,7 @@ def test_admin_maintenance_edit_form_preselects_only_its_own_services(client):
 
 
 def test_admin_maintenance_new_rejects_zero_services(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/maintenance/new", data={
         "title": "Upgrade", "starts_at": "2099-01-01T00:00", "ends_at": "2099-01-02T00:00",
     })
@@ -1940,7 +2056,7 @@ def test_admin_maintenance_new_rejects_zero_services(client):
 
 
 def test_admin_incident_new_accepts_multiple_services(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     services = db.list_services()
     s1, s2 = services[0]["id"], services[1]["id"]
 
@@ -1953,7 +2069,7 @@ def test_admin_incident_new_accepts_multiple_services(client):
 
 
 def test_admin_maintenance_edit_route(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     services = db.list_services()
     s1, s2 = services[0]["id"], services[1]["id"]
 
@@ -1979,7 +2095,7 @@ def test_admin_maintenance_edit_keeps_services_once_applied(client):
     """Once a window is applied (currently forcing maintenance), its service
     selector is disabled client-side and submits nothing - the route must treat a
     missing service_id list as "leave services alone", not "clear them"."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     client.post("/admin/maintenance/new", data={
@@ -2002,7 +2118,7 @@ def test_admin_maintenance_window_with_past_start_applies_immediately(client):
     (e.g. logging maintenance that started two days ago and is still ongoing) must
     flip the service to 'maintenance' right away, not wait for the next background
     health-check cycle (which could be minutes away)."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     resp = client.post("/admin/maintenance/new", data={
@@ -2016,7 +2132,7 @@ def test_admin_maintenance_window_with_past_start_applies_immediately(client):
 
 def test_auto_incident_lifecycle_fires_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     service = db.list_services()[0]
 
     health_module._handle_incident_lifecycle(service, previous_status="operational", new_status="down")
@@ -2029,7 +2145,7 @@ def test_auto_incident_lifecycle_fires_notifications(isolated_db, monkeypatch):
 def test_incident_update_fires_notification(client, monkeypatch):
     calls = []
     monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_incident({"title": "Test outage", "status": "investigating"})
     iid = db.list_incidents()[0]["id"]
 
@@ -2040,9 +2156,27 @@ def test_incident_update_fires_notification(client, monkeypatch):
     assert "Looking into it" in calls[0][1]
 
 
+def test_the_health_check_never_waits_on_a_notification(isolated_db, monkeypatch):
+    """Audit #P4: notify() makes up to three outbound calls in a row (Discord, ntfy,
+    SMTP, each with its own timeout), and the incident, TLS and low-disk alerts used to
+    call it on the check worker itself - so a slow channel held a check slot exactly when
+    many services were going down at once. They go through notify_async() now."""
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(notifications, "notify", lambda *a, **k: release.wait(timeout=10))
+    service = db.list_services()[0]
+    started = time.monotonic()
+    try:
+        health_module._handle_incident_lifecycle(service, previous_status="operational",
+                                                 new_status="down")
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+
 def test_maintenance_events_fire_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     sid = db.list_services()[0]["id"]
     db.create_maintenance_window({
         "service_id": sid, "title": "Upgrade", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
@@ -2151,7 +2285,7 @@ def test_lowdisk_threshold_blank_means_disabled(isolated_db):
 def test_check_low_disk_space_fires_once_on_cross_and_once_on_recovery(isolated_db, monkeypatch):
     db.set_setting("lowdisk_percent_threshold", "90")
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
 
     low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(low)
@@ -2168,7 +2302,7 @@ def test_check_low_disk_space_fires_once_on_cross_and_once_on_recovery(isolated_
 
 def test_check_low_disk_space_noop_when_threshold_unset(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     health_module._check_low_disk_space({"disks": [{"path": "/", "display_name": "/", "percent": 99, "free_gb": 1}]})
     assert calls == []
 
@@ -2182,7 +2316,7 @@ def test_low_disk_alert_state_survives_restart_no_duplicate_notification(isolate
     db.set_setting("lowdisk_percent_threshold", "90")
     db.set_low_disk_alert_state("/", True)
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
 
     still_low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(still_low)
@@ -2191,7 +2325,7 @@ def test_low_disk_alert_state_survives_restart_no_duplicate_notification(isolate
 
 
 def test_admin_settings_general_saves_lowdisk_threshold(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/monitoring", data={"lowdisk_percent_threshold": "85"})
     assert resp.status_code == 302
     assert db.get_setting("lowdisk_percent_threshold") == "85"
@@ -2254,14 +2388,14 @@ def test_feed_escapes_special_characters(client):
 def test_admin_discord_bot_page_shows_unconfigured_state(client, monkeypatch):
     import config
     monkeypatch.setattr(config, "DISCORD_BOT_TOKEN", "")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/discord-bot")
     assert resp.status_code == 200
     assert b"Not configured" in resp.data
 
 
 def test_admin_discord_bot_settings_persist(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/discord-bot", data={
         "command_name": "!Portal Status", "update_presence": "on", "channel_command_enabled": "on",
         "include_services": "on", "include_incidents": "on", "resource_cpu": "on",
@@ -2285,7 +2419,7 @@ def test_admin_discord_bot_guilds_page(client, monkeypatch):
         "connected": True, "user": "TestBot#0001", "last_error": None,
         "guilds": [{"id": "111", "name": "Home Lab", "channels": [{"id": "555", "name": "general"}]}],
     })
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/discord-bot/guilds")
     assert resp.status_code == 200
@@ -2309,7 +2443,7 @@ def test_admin_resources_vm_table_does_not_use_inline_onsubmit_with_vm_name(clie
     monkeypatch.setattr(app_module.monitoring, "get_cached_vm_snapshot", lambda: [
         {"name": "evil'); alert(1); //", "state": "Running", "uptime": "1h"},
     ])
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/resources")
 
@@ -2320,7 +2454,7 @@ def test_admin_resources_vm_table_does_not_use_inline_onsubmit_with_vm_name(clie
 
 
 def test_admin_host_control_route_rejects_unknown_action(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/resources/host-control", data={"action": "format-drive"})
     assert resp.status_code == 302
     resp = client.get("/admin/resources")
@@ -2334,7 +2468,7 @@ def test_admin_host_control_route_calls_monitoring_and_flashes_result(client, mo
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_host",
                          lambda action: calls.append(action) or (True, f"Host {action} command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/resources/host-control", data={"action": "restart"})
 
@@ -2382,7 +2516,7 @@ def test_admin_logs_download_requires_login(client):
 
 def test_admin_logs_page_shows_recent_entries(client, tmp_path, monkeypatch):
     _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs")
 
@@ -2394,7 +2528,7 @@ def test_admin_logs_page_shows_recent_entries(client, tmp_path, monkeypatch):
 
 def test_admin_logs_level_filter_hides_lower_levels(client, tmp_path, monkeypatch):
     _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs?level=ERROR")
 
@@ -2407,7 +2541,7 @@ def test_admin_logs_ignores_a_junk_limit_or_level(client, tmp_path, monkeypatch)
     fixed set rather than trusted - an unbounded limit is a way to ask the server
     for arbitrarily much work."""
     _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs?limit=999999&level=../etc/passwd")
 
@@ -2423,7 +2557,7 @@ def test_admin_logs_page_renders_with_no_log_file_yet(client, tmp_path, monkeypa
     and on a portal started some other way - there is genuinely no file."""
     monkeypatch.setattr(app_module.logging_setup, "LOG_DIR", str(tmp_path / "nope"))
     monkeypatch.setattr(app_module.logging_setup, "LOG_FILE", str(tmp_path / "nope" / "app.log"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs")
 
@@ -2441,7 +2575,7 @@ def test_admin_logs_tail_returns_only_what_was_appended(client, tmp_path, monkey
     """The whole point of the byte cursor: a poll on an idle portal transfers no
     entries at all, and one after a new line transfers exactly that line."""
     log_dir = _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     offset = app_module.logging_setup.log_size()
 
     quiet = client.get(f"/admin/logs/tail?since={offset}")
@@ -2462,7 +2596,7 @@ def test_admin_logs_tail_says_to_reset_when_the_file_rotated(client, tmp_path, m
     """Midnight rotation leaves a shorter file, so the caller's cursor points past the
     end of it - answering with a partial read would silently drop entries."""
     log_dir = _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     (log_dir / "app.log").write_text(
         "2026-09-04 00:00:01,000 INFO [app] fresh day\n", encoding="utf-8")
@@ -2475,7 +2609,7 @@ def test_admin_logs_tail_says_to_reset_when_the_file_rotated(client, tmp_path, m
 
 def test_admin_logs_tail_applies_the_same_level_filter(client, tmp_path, monkeypatch):
     log_dir = _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     offset = app_module.logging_setup.log_size()
     with open(log_dir / "app.log", "a", encoding="utf-8") as fh:
         fh.write("2026-09-03 11:00:00,000 INFO [app] chatter\n"
@@ -2489,7 +2623,7 @@ def test_admin_logs_tail_applies_the_same_level_filter(client, tmp_path, monkeyp
 
 def test_admin_logs_tail_ignores_a_junk_cursor(client, tmp_path, monkeypatch):
     _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     for cursor in ("", "abc", "-5", "../../etc/passwd"):
         resp = client.get("/admin/logs/tail", query_string={"since": cursor})
@@ -2501,7 +2635,7 @@ def test_admin_logs_page_carries_the_starting_offset(client, tmp_path, monkeypat
     """Without it the first poll has no cursor, resets, and re-renders everything
     that is already on screen."""
     _seed_logs(tmp_path, monkeypatch)
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs")
 
@@ -2510,7 +2644,7 @@ def test_admin_logs_page_carries_the_starting_offset(client, tmp_path, monkeypat
 
 def test_admin_logs_download_streams_every_file_oldest_first(client, tmp_path, monkeypatch):
     _seed_logs(tmp_path, monkeypatch, {"app.log": "newest\n", "app.log.1": "older\n"})
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs/download")
 
@@ -2522,7 +2656,7 @@ def test_admin_logs_download_streams_every_file_oldest_first(client, tmp_path, m
 
 def test_admin_logs_download_one_named_file(client, tmp_path, monkeypatch):
     _seed_logs(tmp_path, monkeypatch, {"app.log": "newest\n", "app.log.1": "older\n"})
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.get("/admin/logs/download?name=app.log.1")
 
@@ -2535,7 +2669,7 @@ def test_admin_logs_download_refuses_anything_that_is_not_a_log_file(client, tmp
     this can't be pointed at the database sitting one directory up."""
     log_dir = _seed_logs(tmp_path, monkeypatch)
     (log_dir.parent / "portal.db").write_text("secret", encoding="utf-8")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     for name in ("../portal.db", "portal.db", "app.log.9", "/etc/passwd"):
         resp = client.get("/admin/logs/download", query_string={"name": name})
@@ -2543,7 +2677,7 @@ def test_admin_logs_download_refuses_anything_that_is_not_a_log_file(client, tmp
 
 
 def test_admin_system_page_renders(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/system")
     assert resp.status_code == 200
     assert b"Restart app" in resp.data
@@ -2555,7 +2689,7 @@ def test_admin_system_restart_app_calls_restart_process(client, monkeypatch):
     real function, which would actually os.execv the running test-suite process."""
     calls = []
     monkeypatch.setattr(app_module, "_restart_process", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/system/restart", data={"component": "app"})
     assert resp.status_code == 302
@@ -2566,7 +2700,7 @@ def test_admin_system_restart_discord_bot_calls_discord_bot_restart(client, monk
     calls = []
     monkeypatch.setattr(app_module.config, "DISCORD_BOT_TOKEN", "fake-token")
     monkeypatch.setattr(app_module.discord_bot, "restart", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/system/restart", data={"component": "discord-bot"})
     assert resp.status_code == 302
@@ -2577,7 +2711,7 @@ def test_admin_system_restart_discord_bot_requires_configured_token(client, monk
     calls = []
     monkeypatch.setattr(app_module.config, "DISCORD_BOT_TOKEN", "")
     monkeypatch.setattr(app_module.discord_bot, "restart", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/system/restart", data={"component": "discord-bot"}, follow_redirects=True)
     assert b"not configured" in resp.data
@@ -2587,7 +2721,7 @@ def test_admin_system_restart_discord_bot_requires_configured_token(client, monk
 def test_admin_system_restart_rejects_unknown_component(client, monkeypatch):
     calls = []
     monkeypatch.setattr(app_module, "_restart_process", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/system/restart", data={"component": "bogus"}, follow_redirects=True)
     assert b"Unknown restart target" in resp.data
@@ -2603,7 +2737,7 @@ def test_admin_system_restart_requires_login(client):
 def test_admin_system_restart_step_up_2fa_blocks_without_code(client, monkeypatch):
     calls = []
     monkeypatch.setattr(app_module, "_restart_process", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
 
     resp = client.post("/admin/system/restart", data={"component": "app"}, follow_redirects=True)
@@ -2614,7 +2748,7 @@ def test_admin_system_restart_step_up_2fa_blocks_without_code(client, monkeypatc
 def test_admin_system_restart_step_up_2fa_allows_with_correct_code(client, monkeypatch):
     calls = []
     monkeypatch.setattr(app_module, "_restart_process", lambda: calls.append("restart"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     resp = client.post("/admin/system/restart",
@@ -2630,7 +2764,7 @@ def test_admin_system_restart_step_up_2fa_allows_with_correct_code(client, monke
 # update is never downloaded and the test-suite process is never os.execv'd - same
 # standing rule as monitoring.control_host().
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def _fake_update_available(latest="9.9.9"):
@@ -2886,7 +3020,7 @@ def test_admin_vm_control_route_calls_monitoring_and_flashes_result(client, monk
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_vm",
                          lambda name, action: calls.append((name, action)) or (True, f"'{name}': {action} command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/resources/vm-control", data={"name": "web01", "action": "restart"})
 
@@ -2897,7 +3031,7 @@ def test_admin_vm_control_route_calls_monitoring_and_flashes_result(client, monk
 
 
 def test_admin_vm_control_route_rejects_unknown_action(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/resources/vm-control", data={"name": "web01", "action": "delete-everything"})
     assert resp.status_code == 302
     resp = client.get("/admin/resources")
@@ -2908,7 +3042,7 @@ def test_admin_vm_control_step_up_2fa_blocks_without_code(client, monkeypatch):
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_vm",
                          lambda name, action: calls.append((name, action)) or (True, "VM command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     _enable_totp_directly()
 
     resp = client.post("/admin/resources/vm-control",
@@ -2921,7 +3055,7 @@ def test_admin_vm_control_step_up_2fa_allows_with_correct_code(client, monkeypat
     calls = []
     monkeypatch.setattr(app_module.monitoring, "control_vm",
                          lambda name, action: calls.append((name, action)) or (True, "VM command sent."))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     secret = _enable_totp_directly()
 
     resp = client.post("/admin/resources/vm-control",
@@ -2959,7 +3093,7 @@ def test_public_section_order_drops_unknown_keys(isolated_db):
 
 
 def test_admin_settings_general_saves_layout_order(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/general", data={"layout_order": "incidents,services,announcements"})
     assert resp.status_code == 302
     assert db.get_setting("public_layout_order") == "incidents,services,announcements"
@@ -2967,7 +3101,7 @@ def test_admin_settings_general_saves_layout_order(client):
 
 
 def test_admin_settings_general_saves_service_defaults(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/monitoring", data={
         "service_default_slow_threshold_ms": "1500",
         "service_default_startup_grace_seconds": "30",
@@ -2986,7 +3120,7 @@ def test_admin_settings_general_saves_service_defaults(client):
 
 
 def test_admin_service_new_form_prefills_from_defaults(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/monitoring", data={"service_default_slow_threshold_ms": "1500"})
     resp = client.get("/admin/services/new")
     assert b'id="slow_threshold_ms"' in resp.data
@@ -2996,7 +3130,7 @@ def test_admin_service_new_form_prefills_from_defaults(client):
 def test_admin_service_new_defaults_do_not_affect_existing_services(client):
     """Pre-fill only, never live-cascading - changing defaults after a service
     already exists must not retroactively change that service's own values."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
     before = db.get_service(sid)["slow_threshold_ms"]
     client.post("/admin/settings/monitoring", data={"service_default_slow_threshold_ms": "9999"})
@@ -3005,7 +3139,7 @@ def test_admin_service_new_defaults_do_not_affect_existing_services(client):
 
 def test_admin_settings_logo_upload_and_render(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "LOGO_UPLOAD_DIR", str(tmp_path / "uploads"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     resp = client.post("/admin/settings/logo", data={
         "logo": (io.BytesIO(b"fake-png-bytes"), "mylogo.png"),
@@ -3025,7 +3159,7 @@ def test_admin_settings_logo_upload_and_render(client, tmp_path, monkeypatch):
 
 def test_admin_settings_logo_rejects_bad_extension(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "LOGO_UPLOAD_DIR", str(tmp_path / "uploads"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/logo", data={
         "logo": (io.BytesIO(b"#!/bin/sh\n"), "evil.sh"),
     }, content_type="multipart/form-data")
@@ -3035,7 +3169,7 @@ def test_admin_settings_logo_rejects_bad_extension(client, tmp_path, monkeypatch
 
 def test_admin_settings_logo_remove(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "LOGO_UPLOAD_DIR", str(tmp_path / "uploads"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/logo", data={
         "logo": (io.BytesIO(b"fake-png-bytes"), "mylogo.png"),
     }, content_type="multipart/form-data")
@@ -3054,7 +3188,7 @@ def test_admin_settings_logo_remove(client, tmp_path, monkeypatch):
 
 def test_admin_settings_logo_reupload_different_extension_removes_old_file(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "LOGO_UPLOAD_DIR", str(tmp_path / "uploads"))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/logo", data={
         "logo": (io.BytesIO(b"fake-png-bytes"), "mylogo.png"),
     }, content_type="multipart/form-data")
@@ -3296,7 +3430,7 @@ def test_a_non_ascii_digit_setting_never_breaks_a_page(client, key):
 
 
 def test_settings_save_refuses_non_ascii_digits(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/general", data={
         "public_history_days": "²", "kiosk_rotation_seconds": "30"})
     client.post("/admin/settings/monitoring", data={
@@ -3325,7 +3459,7 @@ def test_public_index_never_shows_ended_maintenance_by_default(client):
 
 
 def test_admin_settings_general_saves_public_history_days(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/general", data={"public_history_days": "45"})
     assert resp.status_code == 302
     assert db.get_setting("public_history_days") == "45"
@@ -3340,7 +3474,7 @@ def test_notifications_test_button_sends_via_shared_dispatch(client, monkeypatch
     monkeypatch.setattr(app_module.config, "DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
     calls = []
     monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/notifications/test", follow_redirects=True)
     assert resp.status_code == 200
     assert b"Test notification sent" in resp.data
@@ -3351,7 +3485,7 @@ def test_notifications_test_button_sends_via_shared_dispatch(client, monkeypatch
 def test_notifications_page_lists_every_channel_and_its_state(client, monkeypatch):
     monkeypatch.setattr(app_module.config, "DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
     monkeypatch.setattr(app_module.config, "NTFY_URL", "")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/notifications")
     assert resp.status_code == 200
     assert b"PORTAL_DISCORD_WEBHOOK_URL" in resp.data
@@ -3360,7 +3494,7 @@ def test_notifications_page_lists_every_channel_and_its_state(client, monkeypatc
 
 
 def test_admin_settings_backup_db_returns_zip_with_consistent_snapshot(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/backup-db")
     assert resp.status_code == 200
     assert resp.mimetype == "application/zip"
@@ -3381,7 +3515,7 @@ def test_admin_settings_backup_db_returns_zip_with_consistent_snapshot(client):
 
 
 def test_admin_settings_backup_db_is_post_only_and_needs_a_code_when_2fa_is_on(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     assert client.get("/admin/settings/backup-db").status_code == 405
     secret = _enable_totp_directly()
 
@@ -3397,7 +3531,7 @@ def test_admin_settings_backup_db_is_post_only_and_needs_a_code_when_2fa_is_on(c
 
 
 def test_about_page_backup_button_is_a_form_with_a_code_field_under_2fa(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     html = client.get("/admin/about").data.decode()
     assert 'action="/admin/settings/backup-db"' in html
     assert 'id="backup-totp"' not in html
@@ -3411,13 +3545,13 @@ def test_notifications_test_button_is_disabled_with_no_channels(client, monkeypa
     template, so the refusal was a third place to keep in step for no benefit."""
     monkeypatch.setattr(app_module.config, "DISCORD_WEBHOOK_URL", "")
     monkeypatch.setattr(app_module.config, "NTFY_URL", "")
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get("/admin/notifications")
     assert b"Set up a channel above first" in resp.data
 
 
 def test_admin_settings_backup_db_zip_contains_openable_database(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/settings/backup-db")
     assert resp.status_code == 200
     assert resp.mimetype == "application/zip"
@@ -3680,10 +3814,11 @@ def test_pages_with_forms_do_not_auto_reload_but_status_does(client, isolated_db
     (refresh interval 0, no countdown); the status page keeps its refresh."""
     for path in ("/report", "/login", "/no-such-page"):
         body = client.get(path).data.decode()
-        assert "window.PORTAL_REFRESH_SECONDS = 0;" in body, path
+        assert 'data-refresh-seconds="0"' in body, path
         assert "refresh-status" not in body, path
     body = client.get("/").data.decode()
-    assert "window.PORTAL_REFRESH_SECONDS = 0;" not in body
+    assert 'data-refresh-seconds="0"' not in body
+    assert 'data-refresh-seconds="' in body
     assert 'id="refresh-status"' in body
     assert "refresh-countdown" not in body
 
@@ -3767,7 +3902,7 @@ def test_login_marks_the_session_permanent_with_a_last_seen_stamp(client):
     Flask emits a browser-session cookie, which dies on browser close (desktop) but
     survives indefinitely on a device whose browser is never closed (phone) - the
     "inconsistent across devices" behavior this replaced."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     with client.session_transaction() as sess:
         assert sess["logged_in"] is True
         assert sess.permanent is True
@@ -3775,7 +3910,7 @@ def test_login_marks_the_session_permanent_with_a_last_seen_stamp(client):
 
 
 def test_session_expires_after_the_configured_idle_timeout(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("admin_session_timeout_hours", "1")
     with client.session_transaction() as sess:
         sess["last_seen"] = time.time() - 3601  # one second past the hour
@@ -3790,7 +3925,7 @@ def test_session_expires_after_the_configured_idle_timeout(client):
 def test_session_survives_activity_inside_the_idle_timeout(client):
     """The window slides: any request inside it re-stamps last_seen, so an admin who
     keeps using the panel is never signed out mid-session."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("admin_session_timeout_hours", "1")
     with client.session_transaction() as sess:
         sess["last_seen"] = time.time() - 3500  # inside the hour
@@ -3803,7 +3938,7 @@ def test_session_survives_activity_inside_the_idle_timeout(client):
 
 
 def test_zero_timeout_disables_idle_expiry(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("admin_session_timeout_hours", "0")
     with client.session_transaction() as sess:
         sess["last_seen"] = time.time() - 400 * 24 * 3600  # over a year idle
@@ -3816,11 +3951,10 @@ def test_expired_session_on_a_post_redirects_to_login_rather_than_failing_csrf(i
     reads as "your session expired" instead of a bare 400 - the CSRF token lives in
     the very session being cleared."""
     monkeypatch.setitem(app_module.app.config, "TESTING", False)
-    monkeypatch.setitem(app_module._login_state, "failures", 0)
-    monkeypatch.setitem(app_module._login_state, "locked_until", 0.0)
+    app_module._login_throttle.reset()
     with app_module.app.test_client() as c:
         token = _extract_csrf_token(c.get("/admin/login").data)
-        c.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123",
+        c.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234",
                                       "csrf_token": token})
         db.set_setting("admin_session_timeout_hours", "1")
         with c.session_transaction() as sess:
@@ -3832,7 +3966,7 @@ def test_expired_session_on_a_post_redirects_to_login_rather_than_failing_csrf(i
 
 
 def test_session_timeout_setting_round_trips_and_falls_back_when_invalid(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/security", data={"admin_session_timeout_hours": "6"})
     assert db.get_setting("admin_session_timeout_hours") == "6"
     assert app_module._session_timeout_seconds() == 6 * 3600
@@ -3851,7 +3985,7 @@ def test_session_timeout_is_clamped_to_the_cookie_lifetime(isolated_db):
 def test_public_page_is_unaffected_by_an_expired_admin_session(client):
     """An expired session on a public page is just cleared - no redirect, the page
     renders exactly as it does for any signed-out visitor."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.set_setting("admin_session_timeout_hours", "1")
     with client.session_transaction() as sess:
         sess["last_seen"] = time.time() - 7200
@@ -3960,7 +4094,7 @@ def test_clear_caches_empties_every_in_memory_cache(client):
     import integrations as integrations_module
     import monitoring as monitoring_module
 
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
     app_module._uptime_cache["value"] = {1: 99.0}
     app_module._uptime_cache["fetched_at"] = time.monotonic()
@@ -3988,7 +4122,7 @@ def test_clear_caches_bumps_the_static_asset_cache_buster(client):
     """The browser-side half: an mtime-only ?v= can't invalidate a file whose
     timestamp didn't change (a rollback, a restored file), which is exactly the
     "I shipped a fix and they still see the old page" case this button is for."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     with app_module.app.test_request_context():
         before = app_module.asset_url("js/main.js")
     client.post("/admin/system/clear-caches")
@@ -4001,7 +4135,7 @@ def test_clear_caches_bumps_the_static_asset_cache_buster(client):
 def test_asset_cache_salt_survives_a_restart(client):
     """Stored in settings, not just memory - a restart that forgot it would hand
     every browser back the URL it already has cached, silently undoing the bump."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/system/clear-caches")
     with app_module.app.test_request_context():
         after_clear = app_module.asset_url("js/main.js")
@@ -4017,7 +4151,7 @@ def test_clear_caches_requires_login(client):
 
 
 def test_system_page_lists_caches_and_integration_reachability(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.create_service({"name": "Media", "url": "", "check_url": "", "description": ""})
     iid = db.create_integration({"name": "Jellyfin", "kind": "jellyfin", "base_url": "http://x",
                                   "api_key": "k", "enabled": 1, "service_id": sid,
@@ -4048,7 +4182,7 @@ def test_fonts_are_self_hosted_and_csp_allows_no_font_host(client):
 
 
 def test_browser_cache_page_is_gone_but_server_side_clear_remains(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     assert client.post("/admin/system/clear-browser-cache", data={}).status_code == 404
     body = client.get("/admin/system").data.decode()
     assert "Clear this browser" not in body
@@ -4333,7 +4467,7 @@ def test_an_outage_does_not_count_towards_the_lockout(client, user_auth, monkeyp
     _auth_returns(monkeypatch, {"ok": False, "reason": "unreachable", "error": "refused"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD + 2):
         client.post("/login", data={"username": "adam", "password": "pw"})
-    assert app_module._user_login_locked() is False
+    assert _visitor_login_locked() is False
     assert _sign_in(client, monkeypatch).status_code == 302
 
 
@@ -4341,7 +4475,7 @@ def test_repeated_wrong_passwords_trigger_a_lockout(client, user_auth, monkeypat
     _auth_returns(monkeypatch, {"ok": False, "reason": "invalid"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD):
         client.post("/login", data={"username": "adam", "password": "no"})
-    assert app_module._user_login_locked() is True
+    assert _visitor_login_locked() is True
     resp = client.post("/login", data={"username": "adam", "password": "no"},
                        follow_redirects=True)
     assert "Too many failed sign-ins" in resp.data.decode()
@@ -4352,8 +4486,8 @@ def test_the_visitor_lockout_does_not_lock_the_admin_out(client, user_auth, monk
     _auth_returns(monkeypatch, {"ok": False, "reason": "invalid"})
     for _ in range(app_module.USER_LOGIN_LOCKOUT_THRESHOLD + 1):
         client.post("/login", data={"username": "adam", "password": "no"})
-    assert app_module._user_login_locked() is True
-    assert app_module._login_locked() is False
+    assert _visitor_login_locked() is True
+    assert _admin_login_locked() is False
     _login(client)
     assert client.get("/admin/services").status_code == 200
 
@@ -4362,8 +4496,8 @@ def test_the_admin_lockout_does_not_lock_visitors_out(client, user_auth, monkeyp
     db.set_setting("admin_password_hash", generate_password_hash("realpassword"))
     for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
         client.post("/admin/login", data={"password": "wrong"})
-    assert app_module._login_locked() is True
-    assert app_module._user_login_locked() is False
+    assert _admin_login_locked() is True
+    assert _visitor_login_locked() is False
     assert _sign_in(client, monkeypatch).status_code == 302
 
 
@@ -5063,7 +5197,7 @@ def test_admin_pages_have_balanced_divs(client, isolated_db, path):
     Note this deliberately doesn't use html.parser: that tokenises rather than building
     an HTML5 tree, so it counts <form> depth by tags alone and cannot see this bug at
     all - the first attempt at this test passed happily with the fault reintroduced."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.get(path)
     assert resp.status_code == 200, f"{path} did not render"
     body = resp.get_data(as_text=True)
@@ -5150,33 +5284,33 @@ def test_the_step_up_panels_ask_for_the_2fa_code_and_no_word_to_type(client, mon
 
 
 def _login_admin(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def _change_password(client, current, **extra):
     return client.post("/admin/settings", data={"current_password": current,
-                                                 "new_password": "changed456",
-                                                 "confirm_password": "changed456", **extra})
+                                                 "new_password": "changed45678",
+                                                 "confirm_password": "changed45678", **extra})
 
 
 def test_password_change_form_locks_after_repeated_wrong_passwords(client):
     _login_admin(client)
-    for _ in range(app_module.LOGIN_LOCKOUT_THRESHOLD):
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
         _change_password(client, "wrong")
     # Locked: even the right password is refused now.
-    _change_password(client, "testpass123")
-    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass123")
+    _change_password(client, "testpass1234")
+    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass1234")
 
 
 def test_password_change_with_2fa_requires_a_code(client):
     _login_admin(client)
     secret = _enable_totp_directly()
-    _change_password(client, "testpass123")
-    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass123")
-    _change_password(client, "testpass123", totp_code="000000")
-    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass123")
-    _change_password(client, "testpass123", totp_code=pyotp.TOTP(secret).now())
-    assert check_password_hash(db.get_setting("admin_password_hash"), "changed456")
+    _change_password(client, "testpass1234")
+    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass1234")
+    _change_password(client, "testpass1234", totp_code="000000")
+    assert check_password_hash(db.get_setting("admin_password_hash"), "testpass1234")
+    _change_password(client, "testpass1234", totp_code=pyotp.TOTP(secret).now())
+    assert check_password_hash(db.get_setting("admin_password_hash"), "changed45678")
 
 
 def test_reset_password_flag_erases_hash_and_is_self_cleaning(client, monkeypatch, tmp_path):
@@ -5205,8 +5339,6 @@ def test_report_problem_post_without_opening_form_is_refused(client):
 
 def test_report_problem_one_form_view_authorises_one_post(client, monkeypatch):
     monkeypatch.setattr(notifications, "notify", lambda *a, **kw: None)
-    app_module._report_state["window_start"] = 0.0
-    app_module._report_state["count"] = 0
     with client.session_transaction() as sess:
         sess["report_form_rendered_at"] = time.time() - 10
     client.post("/report", data={"message": "first"})
@@ -5280,7 +5412,7 @@ def test_sign_in_is_refused_without_a_failure_when_every_slot_is_taken(client, u
             slots.release()
     assert "try again in a moment" in resp.data.decode()
     assert calls == []
-    assert app_module._user_login_state["failures"] == 0
+    assert app_module._user_login_throttle.count("127.0.0.1") == 0
 
 
 def test_the_sign_in_slot_is_released_even_when_authenticate_raises(client, user_auth, monkeypatch):
@@ -5344,7 +5476,7 @@ def test_report_button_title_says_sign_in_when_login_is_required(client, monkeyp
 
 def test_footer_version_and_project_link_can_be_hidden(client):
     assert f"status-portal v{app_module.config.VERSION_DISPLAY}" in client.get("/").data.decode()
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/settings/general", data={})
     assert db.get_setting("show_public_version") == "0"
     html = client.get("/").data.decode()
@@ -5358,7 +5490,7 @@ def test_footer_version_and_project_link_can_be_hidden(client):
 def test_each_settings_form_writes_only_its_own_keys(client):
     """A checkbox absent from a POST reads as unchecked, so a form must never touch
     another form's settings - saving one section used to reset the other two."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     seeded = {
         "show_public_cpu": "1", "kiosk_enabled": "1", "media_requires_login": "1",
         "public_history_days": "30", "site_name": "Mine", "show_public_version": "1",
@@ -5400,11 +5532,11 @@ def test_security_page_has_the_password_timeout_and_sign_out_controls(client):
 
 def test_the_security_page_changes_the_password(client):
     _login_admin(client)
-    resp = client.post("/admin/security", data={"current_password": "testpass123",
-                                                 "new_password": "changed456",
-                                                 "confirm_password": "changed456"})
+    resp = client.post("/admin/security", data={"current_password": "testpass1234",
+                                                 "new_password": "changed45678",
+                                                 "confirm_password": "changed45678"})
     assert resp.status_code == 302
-    assert check_password_hash(db.get_setting("admin_password_hash"), "changed456")
+    assert check_password_hash(db.get_setting("admin_password_hash"), "changed45678")
 
 
 def test_sign_out_all_other_sessions_keeps_only_this_one(client):
@@ -5630,7 +5762,7 @@ def test_the_csrf_token_still_reaches_every_page_with_a_form(isolated_db, user_a
 
     with app_module.app.test_client() as c:
         token = _extract_csrf_token(c.get("/admin/login").data)
-        resp = c.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123",
+        resp = c.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234",
                                             "csrf_token": token})
         assert resp.status_code == 302
         for _template, endpoint, _label in admin_search.PAGES:
@@ -5747,6 +5879,35 @@ def test_public_card_shows_the_percentage_and_a_focusable_strip(client):
     assert "90.0% uptime" in html
     assert html.count('class="uptime-strip__day') == 90
     assert 'class="uptime-strip" role="group" tabindex="0"' in html
+
+
+def test_the_strip_markup_is_built_once_per_cache_refresh(client, monkeypatch):
+    """Audit #P1: rendering 90 spans per service in Jinja on every request was most of
+    the public page's server time. The bars are now built when the cache refreshes, and
+    a second page load inside the TTL reuses the same string."""
+    sid = db.create_service({"name": "Svc", "url": ""})
+    _daily(sid, datetime.now(timezone.utc).date().isoformat(), 10, down=1)
+    builds = []
+    real = app_module._uptime_strip_markup
+    monkeypatch.setattr(app_module, "_uptime_strip_markup",
+                        lambda strip: builds.append(1) or real(strip))
+    first = client.get("/").get_data(as_text=True)
+    second = client.get("/").get_data(as_text=True)
+    assert first.count('class="uptime-strip__day') == second.count('class="uptime-strip__day') == 90
+    assert len(builds) == 1
+
+
+def test_each_bar_carries_its_label_once_in_its_title(client):
+    """The readout script reads `title`; a second copy in data-label was a quarter of
+    the page's bytes."""
+    sid = db.create_service({"name": "Svc", "url": ""})
+    today = datetime.now(timezone.utc).date().isoformat()
+    _daily(sid, today, 10, down=1)
+    html = client.get("/").get_data(as_text=True)
+    assert f'title="{today}: 90.0% uptime"' in html
+    strip = html[html.index('class="uptime-strip"'):]
+    strip = strip[:strip.index("</div>")]
+    assert "data-label" not in strip
 
 
 def test_api_status_does_not_publish_the_strip(client):

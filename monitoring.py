@@ -70,6 +70,17 @@ MIN_CPU_SAMPLE_WINDOW_SECONDS = 1.0
 # yet. Same value get_resource_snapshot() used to block for on every single call.
 CPU_FALLBACK_SAMPLE_SECONDS = 0.2
 
+# Disk usage for every mounted volume, refreshed by the background loop on a thread of
+# its own (see _dispatch_disk_refresh()). psutil.disk_partitions()/disk_usage() used to
+# run inside get_resource_snapshot() on every call - the Server tab, the kiosk, the
+# device API and the main page's high-load badge - and on Windows a spun-down disk or a
+# mapped network drive that has gone away can hold that call for seconds. `generation`
+# is bumped by clear_caches(), so a refresh that started before a clear can't publish
+# into the emptied cache afterwards.
+_DISK_CACHE = {"disks": [], "updated_at": None, "generation": 0}
+_disk_job = {"running": False, "token": None}
+_disk_job_lock = threading.Lock()
+
 # Volume labels, keyed by device. A partition's label doesn't change while the
 # machine is running, and looking it up is the one part of a disk snapshot that can
 # genuinely stall: on Windows GetVolumeInformationW against a spun-down drive blocks
@@ -117,10 +128,22 @@ def _get_cpu_percentages():
     if _published_recently(_CPU_CACHE["updated_at"]):
         return _CPU_CACHE["per_core"]
     per_core = psutil.cpu_percent(interval=CPU_FALLBACK_SAMPLE_SECONDS, percpu=True) or []
+    now = time.time()
     # That call reset psutil's internal per-call baseline, so tell the background
     # thread its next window starts here - otherwise its next publish would report a
     # reading measured over a truncated, meaningless slice of time.
-    _CPU_CACHE["sampled_at"] = time.time()
+    _CPU_CACHE["sampled_at"] = now
+    # With a loop running, this reading is published too. Without that, steady traffic
+    # starved the loop: every fallback moved sampled_at, so the loop's window was never
+    # the MIN_CPU_SAMPLE_WINDOW_SECONDS it needs to publish, so the cache stayed empty and
+    # every request paid another blocking 0.2 s - measured on a cold start, every single
+    # request for as long as the traffic lasted (docs/HISTORY.md -> "The CPU sample that
+    # never got published"). A 0.2 s sample is a real reading, so it can stand in until
+    # the loop's next one. With no loop (tests, an entry point that never started it)
+    # nothing is published, or that first reading would be frozen in place for good.
+    if _CPU_CACHE["max_age"] is not None:
+        _CPU_CACHE["per_core"] = per_core
+        _CPU_CACHE["updated_at"] = now
     return per_core
 
 
@@ -137,7 +160,7 @@ def get_resource_snapshot():
         "mem_severity": _severity(mem.percent),
         "mem_used_gb": round(mem.used / (1024 ** 3), 1),
         "mem_total_gb": round(mem.total / (1024 ** 3), 1),
-        "disks": _get_disk_snapshots(),
+        "disks": _get_disks(),
         "network": _current_network_rate(),
         "gpus": _get_gpu_snapshot(),
     }
@@ -282,6 +305,54 @@ def _get_disk_snapshots():
             "io": io,
         })
     return disks
+
+
+def _get_disks():
+    """Disk usage for a caller in the request path: the background loop's reading.
+
+    * Loop running and the reading current: the cache.
+    * A refresh is still in flight (a drive is taking its time): the last reading, even
+      if old - waiting on the same stuck drive in a request handler is exactly what
+      this exists to avoid.
+    * No loop (tests, an entry point that never started it), a loop that died, or
+      nothing published yet: a live reading, as before."""
+    updated_at = _DISK_CACHE["updated_at"]
+    max_age = _CPU_CACHE["max_age"]
+    if max_age is not None and updated_at is not None:
+        if time.time() - updated_at <= max_age or _disk_job["running"]:
+            return _DISK_CACHE["disks"]
+    return _get_disk_snapshots()
+
+
+def _run_disk_refresh(generation, token):
+    try:
+        disks = _get_disk_snapshots()
+        if _DISK_CACHE["generation"] == generation:
+            _DISK_CACHE.update({"disks": disks, "updated_at": time.time()})
+    except Exception:
+        _logger.exception("disk usage refresh failed")
+    finally:
+        # Only the refresh that set the flag clears it: one abandoned long ago (its
+        # flag reset by hand) must not mark a newer, still-running refresh as done.
+        with _disk_job_lock:
+            if _disk_job["token"] is token:
+                _disk_job["running"] = False
+
+
+def _dispatch_disk_refresh():
+    """Starts a disk refresh on its own short-lived thread unless one is still running,
+    and returns the thread (None when skipped). Off the loop's thread for the same
+    reason as the Windows jobs: a stuck drive must not hold up the CPU sample."""
+    token = object()
+    with _disk_job_lock:
+        if _disk_job["running"]:
+            return None
+        _disk_job.update({"running": True, "token": token})
+        generation = _DISK_CACHE["generation"]
+    thread = threading.Thread(target=_run_disk_refresh, args=(generation, token), daemon=True,
+                              name="monitoring-disks")
+    thread.start()
+    return thread
 
 
 def _get_volume_label(mountpoint, device):
@@ -741,9 +812,11 @@ def _dispatch_due_windows_jobs(now=None):
 
 def _background_tick():
     """One pass of the polling loop: the CPU sample and the throughput rates every
-    time, and whichever Windows jobs have come due, without waiting on them."""
+    time, a disk usage refresh, and whichever Windows jobs have come due - the last two
+    on their own threads, without waiting on them."""
     _refresh_cpu_cache()
     _refresh_rates()
+    _dispatch_disk_refresh()
     if os.name == "nt":
         _dispatch_due_windows_jobs()
 
@@ -815,6 +888,8 @@ def clear_caches():
         for job in _windows_job_state.values():
             job["due_at"] = 0.0
     _CPU_CACHE.update({"per_core": [], "updated_at": None, "sampled_at": None})
+    _DISK_CACHE.update({"disks": [], "updated_at": None,
+                        "generation": _DISK_CACHE["generation"] + 1})
     _volume_label_cache.clear()
     _perdisk_io_cache.clear()
     _net_cache.update({"time": None, "sent_bytes": None, "recv_bytes": None})
@@ -841,6 +916,9 @@ def cache_summary():
          "entries": len(_WINDOWS_CACHE["vms"]),
          "detail": "VMs detected" if os.name == "nt" else "not applicable off Windows",
          "updated_at": _as_iso(_WINDOWS_CACHE["updated_at"])},
+        {"name": "Disk usage",
+         "entries": len(_DISK_CACHE["disks"]),
+         "detail": "volumes", "updated_at": _as_iso(_DISK_CACHE["updated_at"])},
         {"name": "Disk volume labels",
          "entries": len(_volume_label_cache),
          "detail": "devices looked up", "updated_at": None},

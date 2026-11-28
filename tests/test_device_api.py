@@ -563,7 +563,7 @@ def test_the_count_order_and_the_rank_map_cover_the_same_statuses():
 # The admin page: /admin/device
 # ---------------------------------------------------------------------------
 def _login(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
 
 
 def test_the_admin_page_needs_a_login(client):

@@ -1,6 +1,7 @@
 // Reading the 90-day strip on a public card without a hover.
 //
-// Each bar carries its day and figure in data-label (a title tooltip covers the mouse).
+// Each bar carries its day and figure in its title - the mouse tooltip, and what this
+// reads (built once a minute server-side, see app._uptime_strip_markup()).
 // Touch: press or drag along the strip - the bar under the finger is picked from its
 // x position, since a single bar is only a few pixels wide on a phone. Keyboard: the
 // strip is one tab stop; Left/Right step a day, Home/End jump to the ends, Escape
@@ -17,7 +18,7 @@
     index = Math.max(0, Math.min(list.length - 1, index));
     for (var i = 0; i < list.length; i++) list[i].classList.toggle('selected', i === index);
     var readout = strip.parentNode.querySelector('.uptime__readout');
-    if (readout) readout.textContent = list[index].getAttribute('data-label');
+    if (readout) readout.textContent = list[index].getAttribute('title');
     strip.setAttribute('data-index', index);
   }
 

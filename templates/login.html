@@ -36,7 +36,9 @@
     <form method="POST">
       <div class="field">
         <label for="password">Password</label>
-        <input type="password" id="password" name="password" required autofocus>
+        <input type="password" id="password" name="password" required autofocus
+               {% if first_run %}minlength="{{ min_admin_password_length }}" autocomplete="new-password"{% endif %}>
+        {% if first_run %}<div class="field-hint">At least {{ min_admin_password_length }} characters.</div>{% endif %}
       </div>
       {% if first_run %}
       <div class="field">

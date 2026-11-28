@@ -19,7 +19,9 @@ def _expiry_in(days):
 @pytest.fixture
 def notified(monkeypatch):
     calls = []
-    monkeypatch.setattr(health_module.notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    # notify_async, captured synchronously: health sends everything off the check thread.
+    monkeypatch.setattr(health_module.notifications, "notify_async",
+                        lambda title, msg: calls.append((title, msg)))
     return calls
 
 
@@ -101,7 +103,7 @@ def test_deleting_a_service_drops_its_state(isolated_db):
 
 
 def test_settings_form_saves_the_threshold_and_services_page_shows_expiry(client):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = _https_service()
     db.set_tls_expiry(sid, "2031-02-03")
     client.post("/admin/settings/monitoring", data={"tls_expiry_alert_days": "21"})

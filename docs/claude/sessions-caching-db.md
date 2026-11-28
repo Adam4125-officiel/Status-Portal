@@ -53,7 +53,12 @@
   `CF-Connecting-IP`, …) refuses outright, because cloudflared on the same host
   connects from 127.0.0.1 for every internet visitor. With it, `remote_addr` is
   ProxyFix's answer and is trusted. Only the *first-run* branch checks this; a normal
-  login works from anywhere. When testing it, use real public addresses:
+  login works from anywhere. **Both depend on the headers reaching Flask, which under
+  waitress needs `clear_untrusted_proxy_headers=False`** (`serve_waitress.serve_options()`):
+  waitress 3.x strips X-Forwarded-* and Forwarded by default, which silently disabled
+  `PORTAL_BEHIND_PROXY` in production, collapsed the per-client throttles into one
+  bucket and blinded these checks (`docs/HISTORY.md` → "waitress stripped the proxy
+  headers"). Don't drop that option; the app, not waitress, decides what to trust. When testing it, use real public addresses:
   `ipaddress` counts the documentation ranges (203.0.113.0/24, …) as private.
 - **The idle check is server-side (`session["last_seen"]`), not just the cookie's
   Max-Age.** A cookie's expiry attribute isn't covered by the signature, so a client
@@ -80,16 +85,29 @@
   Anything iterating over all services uses `db.get_uptime_percentages()` (one
   grouped query), never the single-service form in a loop.
 - **The 90-day strip on the public cards is `_cached_uptime_strips()`**, built from
-  `db.get_daily_history()` (one grouped query) and cached 60 s like the percentage. It
-  lives on the service dict as `uptime_strip` and is **not** in `_API_SERVICE_KEYS`, so
-  `/api/status` does not publish it. A day with no row is grey "no data", never green.
+  `db.get_daily_history()` (one grouped query) and cached 60 s like the percentage.
+  **Its HTML is cached too** (`_uptime_strip_cache["html"]`, built by
+  `_uptime_strip_markup()`): the template prints `s.uptime_strip_html`, it does not loop
+  over the days. Looping in Jinja on every request was ~77% of the public page's server
+  time (`docs/HISTORY.md` → "Uptime strips rendered on every request"). Each bar carries
+  its label once, in `title`, which `uptime_strip.js` reads; don't add a `data-label`
+  copy back. The day list lives on the service dict as `uptime_strip`, the markup as
+  `uptime_strip_html`; neither is in `_API_SERVICE_KEYS`, so `/api/status` does not
+  publish them. A day with no row is grey "no data", never green.
   Green is a day with no failed check; amber is under 5 % failed, red above.
   `uptime_strip.js` makes it readable by touch and keyboard, and `public_refresh.js`
   holds its swap while the strip has focus.
 - **Indexes go in `init_db()`'s explicit list, not inline in `CREATE TABLE`.** Same
   reasoning as `_ensure_column()`: `CREATE TABLE IF NOT EXISTS` is a no-op on an
   existing database, so an inline index would never appear on any real user's
-  database. `CREATE INDEX IF NOT EXISTS` applies to both.
+  database. `CREATE INDEX IF NOT EXISTS` applies to both. **An index nothing reads any
+  more goes in `db.RETIRED_INDEXES`** (not just out of the list - an existing database
+  would keep it forever): `_drop_retired_indexes()` drops it and VACUUMs once, on the
+  start that removed something. `status_history` keeps only `idx_status_history_checked`;
+  the per-service covering index was retired in 2.0.1 (`docs/HISTORY.md` → "A 28 MB
+  index nothing read"). A query on `status_history` that filters on
+  `substr(checked_at, ...)` can't use that index - give it a plain `checked_at` bound
+  too, as `_STATUS_DAILY_FROM_HISTORY_SQL` does.
 - **The database runs in WAL mode.** SQLite's default rollback journal makes readers
   and writers block each other database-wide, so the background health-check thread's
   writes stall every request handler that touches the DB (up to the 5s busy timeout,
@@ -116,6 +134,9 @@
   fresh connection per call exactly as before this existed. `db.py` still imports no
   Flask - the scoping is a bare `threading.local()`, wired to the request lifecycle
   only from `app.py`.
+  **Requests for static files (`request.endpoint == "static"`) skip it**, along with
+  the two session hooks (`_is_static_request()`): CSS, JS and the logo read neither,
+  and each file used to open a connection of its own.
   **Anything that replaces `DB_PATH` on disk (`os.replace()`/`os.rename()`) must call
   `db.end_request_scope()` first**, unconditionally, even if it looks like nothing in
   the current request could still be holding the file open.
@@ -135,7 +156,12 @@
   cache went stale (a dead thread must show a fresh number, not a frozen one).
   psutil's *first* `interval=None` call always answers 0.0, which is why
   `_refresh_cpu_cache()` won't publish a window shorter than
-  `MIN_CPU_SAMPLE_WINDOW_SECONDS`.
+  `MIN_CPU_SAMPLE_WINDOW_SECONDS`. **With a loop running, the blocking fallback publishes
+  its own reading.** It has to move `sampled_at` (it reset psutil's baseline), and before
+  it published, steady traffic kept moving it, so the loop never got a long enough window
+  and every request blocked 0.2 s for as long as the traffic lasted (`docs/HISTORY.md` →
+  "The CPU sample that never got published"). With no loop it must not publish, or its
+  first reading would be frozen for good.
 - **HTML gets one of three `Cache-Control` values, all from `_apply_cache_policy()`**
   (called by `set_security_headers`, so it runs last and wins):
   - `/admin`, `/account`, `/search`, `/login`, `/report` (`_NEVER_CACHED_PATHS`):
@@ -164,10 +190,26 @@
   With that rule an anonymous visitor can still get a copy of the status page (at most
   15 s old, then whatever Cloudflare still holds as stale) when the origin is down, and a
   signed-in visitor or the admin always reaches the origin.
+- **`script-src` is `'self'` only - no `'unsafe-inline'`** (since 2.0.1). An inline
+  `<script>` body or an `on*=` attribute in a template is dead in every browser: the page
+  silently stops doing what it did. Behaviour goes in a file under `static/js` (loaded
+  with `asset_url()`); a value from the server goes in a `data-*` attribute on the
+  script's own tag (`public_refresh.js`/`main.js`: `data-refresh-seconds`, `theme.js`:
+  `data-signed-in`, `admin_search.js`: `data-search-url`) or on the element it drives
+  (`kiosk.js`). The pre-paint theme script is `theme_boot.js`, a blocking `<script src>`
+  in `<head>`. `test_templates_have_no_inline_scripts_or_event_handlers` enforces it;
+  verified page by page in Chromium (`docs/HISTORY.md` → "Inline scripts out of the
+  CSP"). `style-src` keeps `'unsafe-inline'` - there are ~440 `style=` attributes, and
+  injected CSS is a much smaller risk than injected script.
 - **`set_security_headers` also sets `base-uri 'self'`, `form-action 'self'` and
   `object-src 'none'`** (not covered by `default-src`), `Permissions-Policy` and
   `Cross-Origin-Opener-Policy: same-origin`. A form posting to another site would now be
-  blocked by the browser; none does today.
+  blocked by the browser; none does today. **`Strict-Transport-Security` is sent only
+  when `PORTAL_FORCE_HTTPS_COOKIES=true`** (180 days, no `includeSubDomains`): on a
+  plain-HTTP LAN install it would make browsers refuse that install's `http://` address.
+- **New admin passwords need `app.MIN_ADMIN_PASSWORD_LENGTH` (12) characters**, on
+  first-run setup and the password change; existing passwords are never re-checked.
+  The forms read the number from the `min_admin_password_length` Jinja global.
 - **`SEND_FILE_MAX_AGE_DEFAULT` is 30 days, which is only safe because `asset_url()`
   cache-busts every CSS/JS URL.** If you ever add a static reference that bypasses
   `asset_url()` (or `site_logo_version`), it will be cached for a month. The DB backup

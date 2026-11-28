@@ -159,13 +159,17 @@ def test_in_library_results_sort_first():
 # ---------------------------------------------------------------------------
 # Degradation - each source fails on its own
 # ---------------------------------------------------------------------------
-def _configure(stub_url, jellyfin=True, seerr=True):
+def _configure(stub_url, jellyfin=True, seerr=True, linked=True):
+    """`linked` gives the test visitor "u1" a Seerr account link, which every request
+    needs since unlinked requests are refused (see media_search's module docstring)."""
     if jellyfin:
         db.create_integration({"name": "Jellyfin", "kind": "jellyfin", "base_url": stub_url,
                                 "api_key": "k", "enabled": 1})
     if seerr:
         db.create_integration({"name": "Seerr", "kind": "jellyseerr", "base_url": stub_url,
                                 "api_key": "k", "enabled": 1})
+        if linked:
+            db.set_user_preferences("u1", seerr_user_id="7")
 
 
 def test_one_dead_source_still_returns_the_others_results(isolated_db, stub):
@@ -252,22 +256,50 @@ def test_a_request_is_attributed_to_the_linked_seerr_user(isolated_db, stub, mon
     assert sent == {"media_type": "movie", "tmdb_id": 438631, "user": "7"}
 
 
-def test_an_unlinked_user_still_gets_their_request_but_is_told_it_is_unattributed(
+def test_an_unlinked_user_is_refused_rather_than_requesting_as_seerrs_admin(
         isolated_db, stub, monkeypatch):
-    """Never guess the link from a matching name or email: attributing one person's
-    request to another is far worse than an unattributed request."""
-    _configure(stub, jellyfin=False)
+    """Without a userId Seerr treats the request as coming from the API key's owner -
+    its admin - and auto-approves it past any quota. So no link means no request, and
+    the person is told how to get linked. The link is still never guessed from a
+    matching name or email (the Seerr user below shares the visitor's name)."""
+    _configure(stub, jellyfin=False, linked=False)
     route("/api/v1/user", {"results": [
         {"id": 9, "displayName": "adam", "email": "adam@example.invalid",
          "jellyfinUserId": "", "settings": {}},
     ]})
+    monkeypatch.setattr(integrations, "request_via_seerr",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be called")))
+    ok, message = media_search.request("movie", 1, "u1", "adam")
+    assert ok is False
+    assert message == media_search.UNLINKED_REQUEST_MESSAGE
+
+
+def test_a_link_found_live_in_seerr_is_used_and_remembered(isolated_db, stub, monkeypatch):
+    """No stored link yet, but Seerr knows the Jellyfin id: the request goes through as
+    that Seerr user, and the link is stored for next time."""
+    _configure(stub, jellyfin=False, linked=False)
+    route("/api/v1/user", {"results": [
+        {"id": 9, "displayName": "adam", "email": "", "jellyfinUserId": "u1", "settings": {}},
+    ]})
     sent = {}
     monkeypatch.setattr(integrations, "request_via_seerr",
                         lambda url, key, mt, tid, uid=None, **kw: sent.update({"user": uid}))
-    ok, message = media_search.request("movie", 1, "u1", "adam")
+    ok, _ = media_search.request("movie", 1, "u1", "adam")
     assert ok is True
-    assert sent["user"] is None
-    assert "without your name" in message
+    assert str(sent["user"]) == "9"
+    assert str(db.get_user_preferences("u1")["seerr_user_id"]) == "9"
+
+
+def test_a_seerr_that_cannot_be_asked_about_the_link_is_a_try_again_message(
+        isolated_db, monkeypatch):
+    """"Seerr is down" is not "you have no Seerr account" - the second would send the
+    person off to fix an account that is fine."""
+    _configure("http://127.0.0.1:1", jellyfin=False, linked=False)
+    monkeypatch.setattr(integrations, "request_via_seerr",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be called")))
+    ok, message = media_search.request("movie", 1, "u1", "adam")
+    assert ok is False
+    assert "try again" in message
 
 
 def test_requesting_something_already_requested_is_a_plain_message(isolated_db, stub, monkeypatch):
@@ -783,7 +815,7 @@ def test_the_search_page_says_how_a_source_failed_not_just_that_it_did(visitor, 
 
 
 def test_the_diagnose_button_only_appears_for_seerr(client, isolated_db):
-    _admin = client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    _admin = client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_integration({"name": "Radarr", "kind": "arr", "base_url": "http://x",
                             "api_key": "k", "enabled": 1})
     assert b"Diagnose search" not in client.get("/admin/integrations").data
@@ -793,7 +825,7 @@ def test_the_diagnose_button_only_appears_for_seerr(client, isolated_db):
 
 
 def test_diagnosing_a_non_seerr_integration_is_refused(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     iid = db.create_integration({"name": "Radarr", "kind": "arr", "base_url": "http://x",
                                   "api_key": "k", "enabled": 1})
     resp = client.post(f"/admin/integrations/{iid}/diagnose", follow_redirects=True)
@@ -924,7 +956,7 @@ def test_the_configure_page_shows_seasons_to_a_plain_visitor(visitor, stub):
 
 def test_the_configure_page_shows_admin_fields_when_also_admin_logged_in(visitor, stub):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     route("/api/v1/movie/1", {"title": "X", "releaseDate": "2020-01-01"})
     route("/api/v1/service/radarr", [{"id": 0, "name": "Radarr", "isDefault": True}])
     route("/api/v1/service/radarr/0", {
@@ -962,7 +994,7 @@ def test_a_plain_visitors_post_cannot_smuggle_in_admin_only_fields(visitor, stub
 
 def test_an_admin_signed_in_visitors_post_honours_admin_fields(visitor, stub, monkeypatch):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sent = {}
     monkeypatch.setattr(integrations, "request_via_seerr",
                         lambda url, key, mt, tid, uid=None, seasons=None, root_folder=None,
@@ -1135,7 +1167,7 @@ def test_a_unicode_or_absurd_season_number_is_refused_not_a_500(visitor, stub, m
 @pytest.mark.parametrize("field", [{"profile_id": "²"}, {"tags": ["1", "²"]}, {"profile_id": "-3"}])
 def test_a_mangled_admin_request_field_is_refused_not_a_500(visitor, stub, monkeypatch, field):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     calls = []
     monkeypatch.setattr(integrations, "request_via_seerr", lambda *a, **k: calls.append(a))
     resp = visitor.post("/search/request", data={"media_type": "movie", "tmdb_id": "1", **field},
@@ -1147,7 +1179,7 @@ def test_a_mangled_admin_request_field_is_refused_not_a_500(visitor, stub, monke
 
 def test_valid_admin_request_fields_still_go_through_unchanged(visitor, stub, monkeypatch):
     _configure(stub, jellyfin=False)
-    visitor.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    visitor.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sent = {}
     monkeypatch.setattr(integrations, "request_via_seerr",
                         lambda url, key, mt, tid, uid=None, seasons=None, root_folder=None,

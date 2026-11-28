@@ -18,10 +18,10 @@
   separate reasons: the result set reveals the whole library, requesting is a write
   against Seerr that has to be attributable to a person, and a search box wired to two
   external APIs is a free denial-of-service amplifier. The limit is **per person**
-  (keyed on the Jellyfin user id), unlike `_login_state` and `_report_state` which are
-  process-global — those defend a route open to anonymous strangers, where a shared
-  counter is the point; this one is already behind a sign-in, so a global counter
-  would let one enthusiastic searcher lock everybody else out.
+  (keyed on the Jellyfin user id) — the sign-in and report limits are per client
+  address instead (`throttle.py`), because those routes are open to anonymous
+  strangers with no user id to key on. Either way, a single global counter would let
+  one enthusiastic (or hostile) person lock everybody else out.
 - **The limit lives server-side, never in the session.** It used to be a counter in
   the cookie, and replaying an older cookie reset it (160 searches against a limit of
   40). `media_search.outbound_call(user_id)` is now the one gate: a sliding window of
@@ -72,9 +72,14 @@
 - **Jellyfin wins on whether something is actually present.** It has the file; Seerr's
   `mediaInfo.status` is an opinion about it.
 - **A request is attributed to the matching Seerr user via Seerr's own `jellyfinUserId`,
-  and the link is never guessed.** Same rule as per-user notifications. With no link the
-  request still goes through (unattributed) and the UI says so — an unattributed request
-  is a much smaller problem than one attributed to the wrong person.
+  and the link is never guessed.** Same rule as per-user notifications. **With no link
+  the request is refused** (`media_search.UNLINKED_REQUEST_MESSAGE` tells the person to
+  sign in to Seerr once, or ask the admin to import them). Never send a request without
+  `userId`: Seerr then treats it as coming from the API key's owner — its admin — and
+  auto-approves it past any quota, so any signed-in Jellyfin user could start downloads
+  nobody approved (`docs/HISTORY.md` → "Unlinked Seerr requests ran as the admin"). A
+  Seerr that can't be asked about the link is a "try again" message, not "you have no
+  account".
 - **"Search says Seerr is down, Integrations says it's up" is not a contradiction, and
   the timeout is not the cause.** The two facts come from different calls with different
   dependencies: `/api/v1/status` is served by Seerr itself, while `/api/v1/search` makes

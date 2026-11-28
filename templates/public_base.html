@@ -48,8 +48,7 @@
 
   <footer class="foot">{% if show_public_version %}status-portal v{{ portal_version_display }} · {% endif %}<a href="{{ url_for('feed') }}">RSS feed</a> · <a href="{{ url_for('report_problem') }}">Report a problem</a>{% if show_public_version %} · <a href="{{ repo_url }}" target="_blank" rel="noopener">Like this page? ⭐ Check it out on GitHub</a>{% endif %}</footer>
 </div>
-<script>window.PORTAL_REFRESH_SECONDS = {{ refresh_seconds if auto_refresh is not defined or auto_refresh else 0 }};</script>
-<script src="{{ asset_url('js/public_refresh.js') }}"></script>
+<script src="{{ asset_url('js/public_refresh.js') }}" data-refresh-seconds="{{ refresh_seconds if auto_refresh is not defined or auto_refresh else 0 }}"></script>
 <script src="{{ asset_url('js/local_time.js') }}"></script>
 <script src="{{ asset_url('js/uptime_strip.js') }}"></script>
 <script src="{{ asset_url('js/page_loading.js') }}"></script>

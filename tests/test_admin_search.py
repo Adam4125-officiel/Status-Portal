@@ -36,7 +36,7 @@ def test_every_admin_template_is_searchable():
 def test_every_registered_endpoint_actually_resolves(client, isolated_db):
     """A typo'd endpoint name would only surface as a BuildError the moment somebody
     searched - i.e. in front of the user, not here."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     with app_module.app.test_request_context():
         for _filename, endpoint, label in admin_search.PAGES:
             assert app_module.url_for(endpoint), f"{label} ({endpoint}) does not resolve"
@@ -115,7 +115,7 @@ def test_search_requires_a_login(client, isolated_db):
 def test_search_returns_an_html_fragment_not_json(client, isolated_db):
     """Same convention as /api/incidents/more and /admin/logs/tail: this app has one
     JSON API (/api/status, for external consumers) and no client-side templating."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/search?q=kiosk").get_data(as_text=True)
 
     assert "admin-search__result" in body
@@ -128,14 +128,14 @@ def test_a_result_links_to_the_page_and_names_the_control_to_jump_to(client, iso
     """`jump` is the input's *name*, so arriving can find the control with
     [name=...] - rather than several hundred fields across twenty templates each
     needing an id added just to be linkable."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/search?q=low+disk").get_data(as_text=True)
 
     assert "/admin/settings?jump=lowdisk_percent_threshold" in body
 
 
 def test_an_empty_query_explains_itself_rather_than_listing_everything(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/search?q=").get_data(as_text=True)
 
     assert "admin-search__result" not in body
@@ -143,7 +143,7 @@ def test_an_empty_query_explains_itself_rather_than_listing_everything(client, i
 
 
 def test_no_matches_says_so(client, isolated_db):
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/search?q=zzzznotathing").get_data(as_text=True)
 
     assert "Nothing matches" in body
@@ -153,7 +153,7 @@ def test_result_text_is_escaped(client, isolated_db):
     """Everything indexed comes from this project's own templates, so this is defence
     in depth rather than a live threat - but the query is echoed back, and that is
     user input."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/search?q=<script>alert(1)</script>").get_data(as_text=True)
 
     assert "<script>alert(1)</script>" not in body
@@ -168,7 +168,7 @@ def test_result_text_is_escaped(client, isolated_db):
 def test_the_search_bubble_is_on_every_admin_page(client, isolated_db, path):
     """It lives in admin_base.html rather than per-template, for the same reason
     local_time.js does: wiring it per page is how one page ends up without it."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get(path).get_data(as_text=True)
 
     assert 'id="admin_search"' in body
@@ -178,7 +178,7 @@ def test_the_search_bubble_is_on_every_admin_page(client, isolated_db, path):
 def test_the_bubble_is_hidden_until_javascript_reveals_it(client, isolated_db):
     """Same rule as the log page's Live switch: a search box that can't search is worse
     than no box at all."""
-    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     body = client.get("/admin/settings").get_data(as_text=True)
 
     assert "hidden" in body.split('id="admin_search"')[1][:40]
