@@ -146,3 +146,37 @@ def test_wizard_has_and_saves_check_type(client):
         "name": "NAS", "url": "http://nas", "kind": "arr", "api_key": "k",
         "check_url": "nas:445", "check_type": "tcp", "auto_check": "on"})
     assert next(s for s in db.list_services() if s["name"] == "NAS")["check_type"] == "tcp"
+
+
+def test_a_service_deleted_during_its_check_logs_one_info_line_not_an_error(
+        isolated_db, monkeypatch, caplog):
+    """Seen on the real install after 2.0.0-rc.1: deleting a service while its check
+    was running logged an ERROR with a full FOREIGN KEY traceback. Nothing was written
+    (the transaction rolled back); it is a race, and now reads as one."""
+    import health as health_module
+    sid = db.create_service({"name": "Doomed", "url": "", "auto_check": 1,
+                             "check_url": "http://example.invalid", "auto_incident": 0})
+    service = db.get_service(sid)
+
+    def check_then_delete(svc):
+        db.delete_service(sid)
+        return "operational", 12
+
+    monkeypatch.setattr(health_module, "_check_service_status", check_then_delete)
+    with caplog.at_level("INFO", logger="health"):
+        health_module._check_and_record_service(service, {})
+    assert "deleted during its check" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_another_integrity_error_is_still_logged_as_an_error(isolated_db, monkeypatch, caplog):
+    import sqlite3
+    import health as health_module
+    sid = db.create_service({"name": "Alive", "url": "", "auto_check": 1,
+                             "check_url": "http://example.invalid", "auto_incident": 0})
+    monkeypatch.setattr(health_module, "_check_service_status", lambda svc: ("operational", 5))
+    monkeypatch.setattr(health_module.db, "record_check_result",
+                        lambda *a: (_ for _ in ()).throw(sqlite3.IntegrityError("something else")))
+    with caplog.at_level("INFO", logger="health"):
+        health_module._check_and_record_service(db.get_service(sid), {})
+    assert [r for r in caplog.records if r.levelname == "ERROR"]

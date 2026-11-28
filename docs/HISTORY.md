@@ -2675,4 +2675,10 @@ fixes below each landed as their own commit.
   select on click. The same run finally exercised the uptime strip readout from #P1
   (keyboard and pointer both show the day from `title`). Proved the check can fail: an
   injected `<img onerror=...>` was blocked and reported as a `script-src-attr` violation.
+- **The deleted-service traceback (rc.2, left over from 2.0.0).** The `FOREIGN KEY
+  constraint failed` ERROR from the rc.1 Windows log is now recognised: when
+  `record_check_result()` raises `IntegrityError` and the service no longer exists,
+  `_check_and_record_service()` logs `service '...' was deleted during its check; result
+  discarded` at INFO. Reproduced in a test by deleting the service inside a mocked check;
+  any other `IntegrityError` still logs as an error.
 

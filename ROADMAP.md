@@ -391,10 +391,6 @@ entry exists rather than a guess at a fix.
 Found by the review of the 2.0.0 pull requests or by the owner's test of the release
 candidates, none of them blocking. All **S**.
 
-- **A service deleted during its own check logs an ERROR with a traceback** (`FOREIGN KEY
-  constraint failed` in `db.record_check_result()`). Recognise the case in
-  `health._check_and_record_service()` and log one INFO line instead. Seen once on the real
-  install (`docs/HISTORY.md`, "2.0.0-rc.2 on the same install").
 - **A visitor whose session ends while `/media` is open sees "(retrying)" forever.** The
   fragment answers 404 and `static/js/public_refresh.js` just retries. A reload on 401/403/404
   fixes it, but a test forbids `location.reload` in that script on purpose
@@ -474,6 +470,8 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   no longer reads anonymous 128 MB uploads; enabling 2FA needs the password; 12-character
   admin passwords; HSTS with `PORTAL_FORCE_HTTPS_COOKIES`.
 - `PORTAL_BEHIND_PROXY` actually works under waitress now.
+- A service deleted during its own check logs one INFO line instead of an ERROR with a
+  FOREIGN KEY traceback.
 - The CSP no longer allows inline scripts (SEC-14): every script is a file, and a
   convention test keeps templates free of inline `<script>` and `on*=`.
 - Public page about 2.3x cheaper to render (cached uptime strips), the database about

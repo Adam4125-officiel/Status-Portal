@@ -8,6 +8,7 @@ here and starts the loop with start_background_checker(). Must not import app.""
 
 import logging
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -475,7 +476,20 @@ def _check_and_record_service(s, status_by_id):
                                     _linked_integration_reachable(s["id"]))
         dependency_statuses = [status_by_id.get(dep_id) for dep_id in db.get_service_dependencies(s["id"])]
         status = _merge_dependency_health(status, dependency_statuses)
-        db.record_check_result(s["id"], status, elapsed_ms)
+        try:
+            db.record_check_result(s["id"], status, elapsed_ms)
+        except sqlite3.IntegrityError:
+            # The service was deleted while its check was in flight (a TCP check on a
+            # closed port takes 5 s, which widens the window): the history row's
+            # foreign key has nothing to point at. The transaction rolled back, so
+            # nothing was written - an ordinary race, not the crash an ERROR with a
+            # traceback made it look like (docs/HISTORY.md -> "2.0.0-rc.2 on the same
+            # install"). Anything else still goes to the handler below.
+            if db.get_service(s["id"]) is None:
+                _logger.info("service '%s' was deleted during its check; result discarded",
+                             s.get("name", "?"))
+                return
+            raise
         # Status/response time are recorded above regardless - only the
         # auto-incident escalation is held back during the grace window, so a
         # service that's still booting doesn't get an incident opened on it.
