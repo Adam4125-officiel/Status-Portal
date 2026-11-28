@@ -594,18 +594,6 @@ def _close_scoped_db(exception=None):
     db.end_request_scope()
 
 
-# Registration order matters: Flask runs before_request hooks in the order they were
-# defined, and _check_csrf below reads request.form - which parses the body, and would
-# therefore hit the *old* limit and 413 a perfectly good upload before the view that
-# raises the limit ever runs. This has to be first among the ordering-sensitive group.
-# (Same class of ordering constraint as _enforce_session_timeout needing to precede
-# _check_csrf; see CLAUDE.md.)
-@app.before_request
-def _allow_large_upload_for_restore():
-    if request.method == "POST" and request.path == "/admin/about/restore-db":
-        request.max_content_length = DB_RESTORE_MAX_BYTES
-
-
 @app.before_request
 def _enforce_session_timeout():
     """Server-side idle expiry, and the sliding-window touch that feeds it.
@@ -681,6 +669,24 @@ def _enforce_user_session():
         return
     if last_seen is None or now - last_seen > SESSION_TOUCH_INTERVAL_SECONDS:
         session["portal_user_last_seen"] = now
+
+
+# Registration order matters: Flask runs before_request hooks in the order they were
+# defined, and _check_csrf below reads request.form - which parses the body, and would
+# therefore hit the *old* limit and 413 a perfectly good upload before the view that
+# raises the limit ever runs. So this sits before _check_csrf - and *after* the two
+# session hooks above, so that an expired or revoked admin cookie has already lost
+# `logged_in` by the time it is read here.
+#
+# Only for a signed-in admin. _check_csrf parses the whole body before it can refuse
+# anything, so raising the limit for everyone let an anonymous client make the server
+# read and spool 128 MB to a temp file per request, only to answer 400 at the end
+# (docs/HISTORY.md -> "The restore route's pre-auth upload limit").
+@app.before_request
+def _allow_large_upload_for_restore():
+    if (request.method == "POST" and request.path == "/admin/about/restore-db"
+            and session.get("logged_in")):
+        request.max_content_length = DB_RESTORE_MAX_BYTES
 
 
 # POST paths outside /admin/ that still need CSRF protection. /report is

@@ -90,7 +90,11 @@
   the public report form included, the same large body allowance. The hook that sets
   it **must be registered before `_check_csrf`**, because `_check_csrf` reads
   `request.form`, which parses the body and would 413 a perfectly good upload before
-  the view ever runs. **`MAX_EXTRACTED_DB_BYTES` (the cap on the database's own
+  the view ever runs. **It raises the limit only for a signed-in admin, and is
+  registered after `_enforce_session_timeout`/`_enforce_user_session`** so an expired
+  or revoked cookie has already lost `logged_in`: `_check_csrf` parses the whole body
+  before it can refuse anything, so a limit raised for everyone let an anonymous
+  client make the server read and spool 128 MB per request before answering 400. **`MAX_EXTRACTED_DB_BYTES` (the cap on the database's own
   uncompressed size once extracted, a separate constant) must never be set equal to
   `DB_RESTORE_MAX_BYTES` again** - it was, for a while, and that silently defeated
   the entire point of accepting a zip: a real SQLite database routinely compresses

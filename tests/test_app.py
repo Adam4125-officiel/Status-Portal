@@ -931,8 +931,8 @@ def test_before_request_hooks_keep_their_order():
     the revocation check lives inside _enforce_session_timeout for that reason. A new
     hook is a deliberate edit here."""
     assert [f.__name__ for f in app_module.app.before_request_funcs[None]] == [
-        "_open_scoped_db", "_allow_large_upload_for_restore", "_enforce_session_timeout",
-        "_enforce_user_session", "_check_csrf"]
+        "_open_scoped_db", "_enforce_session_timeout", "_enforce_user_session",
+        "_allow_large_upload_for_restore", "_check_csrf"]
 
 
 def test_auto_incident_lifecycle_opens_and_resolves(isolated_db):

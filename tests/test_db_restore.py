@@ -437,22 +437,51 @@ def test_the_big_upload_limit_applies_only_to_the_restore_route(client):
     """Raising MAX_CONTENT_LENGTH app-wide would hand every form on the site - the
     public report form included - the same large body allowance. Flask 3.1 lets the
     limit be raised for one request instead."""
+    from flask import request, session
     with app_module.app.test_request_context("/admin/about/restore-db", method="POST"):
+        session["logged_in"] = True
         app_module._allow_large_upload_for_restore()
-        from flask import request
         assert request.max_content_length == app_module.DB_RESTORE_MAX_BYTES
     with app_module.app.test_request_context("/report", method="POST"):
+        session["logged_in"] = True
         app_module._allow_large_upload_for_restore()
-        from flask import request
         assert request.max_content_length == app_module.app.config["MAX_CONTENT_LENGTH"]
+
+
+def test_the_big_upload_limit_is_only_for_a_signed_in_admin():
+    """_check_csrf parses the whole body before it can refuse anything, so a limit
+    raised for everyone let an anonymous client make the server read and spool
+    128 MB per request before answering 400. Found by the 2026-11 audit."""
+    from flask import request
+    with app_module.app.test_request_context("/admin/about/restore-db", method="POST"):
+        app_module._allow_large_upload_for_restore()
+        assert request.max_content_length == app_module.app.config["MAX_CONTENT_LENGTH"]
+
+
+def test_an_anonymous_oversized_restore_post_is_refused_before_it_is_read(isolated_db):
+    """End to end, with the real CSRF hook (TESTING off): the anonymous upload gets the
+    app-wide 2 MB answer (413), not a fully read body and a 400."""
+    app_module.app.testing = False
+    try:
+        anon = app_module.app.test_client()
+        resp = anon.post("/admin/about/restore-db",
+                         data={"backup": (io.BytesIO(b"x" * (3 * 1024 * 1024)), "a.zip")},
+                         content_type="multipart/form-data")
+        assert resp.status_code == 413
+    finally:
+        app_module.app.testing = True
 
 
 def test_the_limit_hook_runs_before_the_csrf_hook():
     """Ordering constraint, not a preference: _check_csrf reads request.form, which
     parses the body - so it would hit the old 2 MB limit and 413 a perfectly good
-    upload before the view that raises the limit ever runs."""
+    upload before the view that raises the limit ever runs. And after the two session
+    hooks, so an expired or revoked admin cookie has lost `logged_in` before the limit
+    hook reads it."""
     names = [f.__name__ for f in app_module.app.before_request_funcs[None]]
     assert names.index("_allow_large_upload_for_restore") < names.index("_check_csrf")
+    assert names.index("_enforce_session_timeout") < names.index("_allow_large_upload_for_restore")
+    assert names.index("_enforce_user_session") < names.index("_allow_large_upload_for_restore")
 
 
 # ---------------------------------------------------------------------------

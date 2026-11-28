@@ -2566,3 +2566,16 @@ deleted while its check was in flight (the owner had been trying TCP checks, who
 on a closed port is 5 s, which widens that window); this was not confirmed with the owner.
 The transaction rolled back, nothing was written, and the loop carried on. The foreign key
 was already enforced in 1.12.2, so the race is older than this release.
+
+## Security and performance audit (2026-11-28, 2.0.1)
+
+A read-only audit of 2.0.0 ranked findings as #S (security) and #P (performance); the
+fixes below each landed as their own commit.
+
+- **The restore route's pre-auth upload limit (#S3).** `_allow_large_upload_for_restore`
+  raised the body limit to 128 MB for every POST to `/admin/about/restore-db`, signed in
+  or not, and `_check_csrf` then parsed the whole multipart body (spooled to a temp file)
+  before answering 400. Shown on a scratch copy: an anonymous 20 MB POST was read in full
+  and refused with 400 after ~120 ms, while every other admin route answered 413 at once.
+  The limit is now raised only for a signed-in admin, after the session hooks.
+
