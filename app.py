@@ -1126,8 +1126,11 @@ def _cached_uptime_percentages():
 
 # The 90-day strip on each public card. Same reasoning as the uptime figure above: a
 # day's bar changes at most once per check, so it is built once a minute for every
-# service rather than per request.
-_uptime_strip_cache = {"value": {}, "fetched_at": 0.0}
+# service rather than per request - and that includes its HTML. Rendering 90 <span>s
+# per service in Jinja on every request was ~77% of the public page's server time and
+# ~88% of its HTML (measured at 27 services: 16 ms -> 3.7 ms, 323 KB -> 40 KB without
+# the strips), so "html" holds each service's bars as one ready string, built here.
+_uptime_strip_cache = {"value": {}, "html": {}, "fetched_at": 0.0}
 _uptime_strip_cache_lock = threading.Lock()
 
 
@@ -1159,23 +1162,40 @@ def _build_uptime_strips(daily):
     return strips
 
 
-def _cached_uptime_strips():
+def _uptime_strip_markup(strip):
+    """One service's bars as a single HTML string. The day and figure go in `title`
+    only (the mouse tooltip, and what uptime_strip.js reads for touch and keyboard):
+    a second copy in data-label was a quarter of the page's bytes. Labels are built
+    here from dates and numbers, but escaped anyway."""
+    return Markup("".join(
+        f'<span class="uptime-strip__day {d["css"]}" title="{escape(d["label"])}"></span>'
+        for d in strip))
+
+
+def _load_uptime_strips():
+    """(strips, markup) from the cache, rebuilding both together once it is stale."""
     now = time.monotonic()
     with _uptime_strip_cache_lock:
         if (_uptime_strip_cache["fetched_at"]
                 and now - _uptime_strip_cache["fetched_at"] < UPTIME_CACHE_TTL_SECONDS):
-            return _uptime_strip_cache["value"]
+            return _uptime_strip_cache["value"], _uptime_strip_cache["html"]
     value = _build_uptime_strips(db.get_daily_history())
+    html = {sid: _uptime_strip_markup(strip) for sid, strip in value.items()}
     with _uptime_strip_cache_lock:
         _uptime_strip_cache["value"] = value
+        _uptime_strip_cache["html"] = html
         _uptime_strip_cache["fetched_at"] = now
-    return value
+    return value, html
+
+
+def _cached_uptime_strips():
+    return _load_uptime_strips()[0]
 
 
 def _enrich_services(services):
     open_reports = db.count_open_reports_by_service()
     uptimes = _cached_uptime_percentages()
-    strips = _cached_uptime_strips()
+    strips, strip_markup = _load_uptime_strips()
     service_names = {s["id"]: s["name"] for s in services}
     links_by_service = db.list_service_links_for_services([s["id"] for s in services])
     # One grouped query, and only for the services that publish their dependencies -
@@ -1186,6 +1206,7 @@ def _enrich_services(services):
         s["links"] = links_by_service[s["id"]]
         s["uptime"] = uptimes.get(s["id"])
         s["uptime_strip"] = strips.get(s["id"])
+        s["uptime_strip_html"] = strip_markup.get(s["id"])
         s["in_grace_period"] = health._within_grace_period(s)
         s["retrying"] = s["id"] in health._retry_in_progress
         s["open_reports_count"] = open_reports.get(s["id"], 0)

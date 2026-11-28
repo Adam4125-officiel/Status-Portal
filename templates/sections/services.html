@@ -33,7 +33,7 @@
         <div class="uptime">
           <div class="uptime__figure">{% if s.uptime is not none %}{{ s.uptime }}% uptime · 30 days{% else %}No checks in the last 30 days{% endif %}</div>
           <div class="uptime-strip" role="group" tabindex="0" aria-label="Daily uptime, last 90 days, one bar per day. Use the left and right arrow keys, or tap a bar, to read a day.">
-            {% for d in s.uptime_strip %}<span class="uptime-strip__day {{ d.css }}" data-label="{{ d.label }}" title="{{ d.label }}"></span>{% endfor %}
+            {{ s.uptime_strip_html }}
           </div>
           <div class="uptime__readout" aria-live="polite"></div>
         </div>

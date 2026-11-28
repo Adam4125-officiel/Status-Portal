@@ -298,6 +298,7 @@ def _clear_all_caches():
     _uptime_cache["value"] = {}
     _uptime_cache["fetched_at"] = 0.0
     _uptime_strip_cache["value"] = {}
+    _uptime_strip_cache["html"] = {}
     _uptime_strip_cache["fetched_at"] = 0.0
     health.clear_caches()
     integrations.clear_caches()

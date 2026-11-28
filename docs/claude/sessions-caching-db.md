@@ -80,9 +80,15 @@
   Anything iterating over all services uses `db.get_uptime_percentages()` (one
   grouped query), never the single-service form in a loop.
 - **The 90-day strip on the public cards is `_cached_uptime_strips()`**, built from
-  `db.get_daily_history()` (one grouped query) and cached 60 s like the percentage. It
-  lives on the service dict as `uptime_strip` and is **not** in `_API_SERVICE_KEYS`, so
-  `/api/status` does not publish it. A day with no row is grey "no data", never green.
+  `db.get_daily_history()` (one grouped query) and cached 60 s like the percentage.
+  **Its HTML is cached too** (`_uptime_strip_cache["html"]`, built by
+  `_uptime_strip_markup()`): the template prints `s.uptime_strip_html`, it does not loop
+  over the days. Looping in Jinja on every request was ~77% of the public page's server
+  time (`docs/HISTORY.md` → "Uptime strips rendered on every request"). Each bar carries
+  its label once, in `title`, which `uptime_strip.js` reads; don't add a `data-label`
+  copy back. The day list lives on the service dict as `uptime_strip`, the markup as
+  `uptime_strip_html`; neither is in `_API_SERVICE_KEYS`, so `/api/status` does not
+  publish them. A day with no row is grey "no data", never green.
   Green is a day with no failed check; amber is under 5 % failed, red above.
   `uptime_strip.js` makes it readable by touch and keyboard, and `public_refresh.js`
   holds its swap while the strip has focus.

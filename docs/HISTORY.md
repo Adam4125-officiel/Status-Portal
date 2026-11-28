@@ -2605,4 +2605,11 @@ fixes below each landed as their own commit.
 - **Password floor and HSTS (#S9, #S11).** New admin passwords need 12 characters
   (was 6); an existing one keeps working. `Strict-Transport-Security` is now sent when
   `PORTAL_FORCE_HTTPS_COOKIES=true`, and only then.
+- **Uptime strips rendered on every request (#P1).** At 27 services the 90-day strips
+  were 2 430 `<span>`s rendered by Jinja on every page load and every silent refresh,
+  each carrying its label twice (`title` and `data-label`): ~77% of the server time
+  (16 ms of the page's, 3.7 ms without them) and ~88% of the HTML (323 KB). The bars
+  are now built once per 60 s cache refresh and the duplicate attribute is gone:
+  6.8 ms and 233 KB (11 KB gzipped) on the same seeded scratch database. Not checked in
+  a real browser: the touch/keyboard readout now reads `title` instead of `data-label`.
 

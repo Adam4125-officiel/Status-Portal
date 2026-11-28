@@ -5847,6 +5847,35 @@ def test_public_card_shows_the_percentage_and_a_focusable_strip(client):
     assert 'class="uptime-strip" role="group" tabindex="0"' in html
 
 
+def test_the_strip_markup_is_built_once_per_cache_refresh(client, monkeypatch):
+    """Audit #P1: rendering 90 spans per service in Jinja on every request was most of
+    the public page's server time. The bars are now built when the cache refreshes, and
+    a second page load inside the TTL reuses the same string."""
+    sid = db.create_service({"name": "Svc", "url": ""})
+    _daily(sid, datetime.now(timezone.utc).date().isoformat(), 10, down=1)
+    builds = []
+    real = app_module._uptime_strip_markup
+    monkeypatch.setattr(app_module, "_uptime_strip_markup",
+                        lambda strip: builds.append(1) or real(strip))
+    first = client.get("/").get_data(as_text=True)
+    second = client.get("/").get_data(as_text=True)
+    assert first.count('class="uptime-strip__day') == second.count('class="uptime-strip__day') == 90
+    assert len(builds) == 1
+
+
+def test_each_bar_carries_its_label_once_in_its_title(client):
+    """The readout script reads `title`; a second copy in data-label was a quarter of
+    the page's bytes."""
+    sid = db.create_service({"name": "Svc", "url": ""})
+    today = datetime.now(timezone.utc).date().isoformat()
+    _daily(sid, today, 10, down=1)
+    html = client.get("/").get_data(as_text=True)
+    assert f'title="{today}: 90.0% uptime"' in html
+    strip = html[html.index('class="uptime-strip"'):]
+    strip = strip[:strip.index("</div>")]
+    assert "data-label" not in strip
+
+
 def test_api_status_does_not_publish_the_strip(client):
     sid = db.create_service({"name": "Svc", "url": ""})
     _daily(sid, datetime.now(timezone.utc).date().isoformat(), 10)
