@@ -565,7 +565,8 @@ def test_admin_2fa_enroll_and_enable_flow(client):
     with client.session_transaction() as sess:
         secret = sess["pending_totp_secret"]
 
-    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()})
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "testpass123"})
     assert resp.status_code == 302
     assert twofactor.is_enabled() is True
 
@@ -576,7 +577,9 @@ def test_admin_2fa_enroll_and_enable_flow(client):
 def test_admin_2fa_enroll_wrong_code_does_not_enable(client):
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
     client.get("/admin/2fa/enable")
-    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000"}, follow_redirects=True)
+    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000",
+                                                   "current_password": "testpass123"},
+                       follow_redirects=True)
     assert b"Incorrect code" in resp.data
     assert twofactor.is_enabled() is False
 
@@ -586,9 +589,40 @@ def test_admin_2fa_enroll_post_without_a_prior_get_does_not_crash(client):
     with no pending secret in the session at all (e.g. it expired between GET and
     POST, or a direct POST) used to raise a bare KeyError instead of recovering."""
     client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
-    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000"}, follow_redirects=True)
+    resp = client.post("/admin/2fa/enable", data={"totp_code": "000000",
+                                                   "current_password": "testpass123"},
+                       follow_redirects=True)
     assert resp.status_code == 200
     assert b"Incorrect code" in resp.data
+    assert twofactor.is_enabled() is False
+
+
+def test_enabling_2fa_needs_the_current_password(client):
+    """A stolen session cookie alone used to be able to enrol the thief's authenticator:
+    enabling rotates the session epoch, so the real admin was signed out, and their
+    password no longer got them in without the thief's code (audit #S4). A wrong
+    password counts against the step-up budget."""
+    client.post("/admin/login", data={"password": "testpass123", "confirm": "testpass123"})
+    client.get("/admin/2fa/enable")
+    with client.session_transaction() as sess:
+        secret = sess["pending_totp_secret"]
+
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()},
+                       follow_redirects=True)
+    assert b"Incorrect password" in resp.data
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "guess"},
+                       follow_redirects=True)
+    assert b"Incorrect password" in resp.data
+    assert twofactor.is_enabled() is False
+    assert app_module._step_up_throttle.count(app_module._STEP_UP_KEY) == 2
+
+    for _ in range(app_module.STEP_UP_LOCKOUT_THRESHOLD):
+        client.post("/admin/2fa/enable", data={"totp_code": "1", "current_password": "guess"})
+    resp = client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                                   "current_password": "testpass123"},
+                       follow_redirects=True)
+    assert b"Too many incorrect attempts" in resp.data
     assert twofactor.is_enabled() is False
 
 
@@ -859,7 +893,8 @@ def test_enabling_2fa_revokes_every_other_admin_session(client):
     client.get("/admin/2fa/enable")
     with client.session_transaction() as sess:
         secret = sess["pending_totp_secret"]
-    client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now()})
+    client.post("/admin/2fa/enable", data={"totp_code": pyotp.TOTP(secret).now(),
+                                           "current_password": "testpass123"})
     assert twofactor.is_enabled() is True
 
     assert thief.get("/admin/services").status_code == 302

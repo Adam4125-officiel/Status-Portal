@@ -557,17 +557,33 @@ def admin_2fa_enable():
         return redirect(url_for("admin_2fa"))
 
     if request.method == "POST":
+        # The current password first. Enabling 2FA rotates the session epoch and keeps
+        # only the browser doing it, so without this a stolen session cookie alone could
+        # enrol the thief's authenticator and sign the real admin out for good - the
+        # password still works, but the code would be the thief's
+        # (docs/HISTORY.md -> "2FA enrolment needed no password"). Wrong guesses count
+        # against the step-up budget, like the password-change form.
+        stored = db.get_setting("admin_password_hash")
         secret = session.get("pending_totp_secret")
         code = request.form.get("totp_code", "")
-        if secret and twofactor.verify_code(secret, code):
+        if _step_up_locked():
+            flash("Too many incorrect attempts - try again in a few minutes.", "error")
+        elif not (stored and check_password_hash(stored, request.form.get("current_password", ""))):
+            _register_step_up_failure()
+            flash("Incorrect password - two-factor authentication was not enabled.", "error")
+        elif secret and twofactor.verify_code(secret, code):
+            _register_step_up_success()
             db.set_setting("admin_totp_secret", secret)
             db.set_setting("admin_totp_enabled", "1")
             session.pop("pending_totp_secret", None)
             _rotate_admin_session_epoch()
             flash("Two-factor authentication enabled.", "success")
             return redirect(url_for("admin_2fa"))
-        flash("Incorrect code - scan the QR code again (or re-enter the manual "
-              "key) and try once more.", "error")
+        else:
+            # Not counted: this code is checked against a secret this same session
+            # was just handed, so guessing it gains nothing.
+            flash("Incorrect code - scan the QR code again (or re-enter the manual "
+                  "key) and try once more.", "error")
 
     if request.method == "GET" and request.args.get("new"):
         session.pop("pending_totp_secret", None)

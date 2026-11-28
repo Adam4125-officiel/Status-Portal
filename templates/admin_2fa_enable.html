@@ -21,9 +21,15 @@
 
 <form method="POST" class="form-panel" style="max-width: 480px; margin-top: 16px;">
   <div class="field">
+    <label for="current_password">Your current admin password</label>
+    <input type="password" id="current_password" name="current_password" required autofocus
+           autocomplete="current-password">
+    <div class="field-hint">Asked so that a stolen session alone can't put someone else's authenticator on this account.</div>
+  </div>
+  <div class="field">
     <label for="totp_code">Code from your app</label>
     <input type="text" id="totp_code" name="totp_code" inputmode="numeric" pattern="[0-9]*"
-           maxlength="6" required autofocus autocomplete="one-time-code">
+           maxlength="6" required autocomplete="one-time-code">
   </div>
   <div class="form-actions">
     <button type="submit" class="btn">Confirm and enable</button>

@@ -2595,4 +2595,11 @@ fixes below each landed as their own commit.
   global backstop, and code guesses have their own step-up budget that only someone with
   the password or a session can reach. Per client only means per visitor with
   `PORTAL_BEHIND_PROXY=true` behind a tunnel; otherwise it behaves like the old counter.
+- **2FA enrolment needed no password (#S4).** With 2FA off, a stolen admin cookie could
+  enrol the thief's authenticator at `/admin/2fa/enable`; enabling rotates the session
+  epoch and keeps only the caller's session, so the real admin was signed out and their
+  password no longer got them back in. The form now asks for the current password.
+  (With 2FA off, a cookie alone still reaches the step-up actions - `_require_totp()`
+  lets them through by design; the Security page's "turn on 2FA" finding is the answer
+  to that, not a password prompt on every action.)
 

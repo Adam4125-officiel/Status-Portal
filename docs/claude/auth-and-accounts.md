@@ -43,6 +43,11 @@
   step-up budget, which `/admin/2fa/disable` goes through too.
   Turning 2FA off goes through `twofactor.disable()`, used by both the admin page and
   the RESET_2FA flag.
+- **Enabling 2FA needs the current admin password** (checked before the code, wrong
+  guesses on the step-up budget). Enabling rotates the session epoch and keeps only the
+  browser doing it, so without the password a stolen cookie could enrol the thief's
+  authenticator and lock the real admin out until someone with host access drops a
+  `RESET_2FA` file (`docs/HISTORY.md` → "2FA enrolment needed no password").
 - **`/admin/2fa/enable` is refused outright while 2FA is already on** (GET and POST,
   checked before anything touches a secret). Without that, a stolen session cookie
   could enrol the attacker's own authenticator over the admin's and then pass every
