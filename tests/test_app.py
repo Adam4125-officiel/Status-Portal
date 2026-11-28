@@ -2117,7 +2117,7 @@ def test_admin_maintenance_window_with_past_start_applies_immediately(client):
 
 def test_auto_incident_lifecycle_fires_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     service = db.list_services()[0]
 
     health_module._handle_incident_lifecycle(service, previous_status="operational", new_status="down")
@@ -2141,9 +2141,27 @@ def test_incident_update_fires_notification(client, monkeypatch):
     assert "Looking into it" in calls[0][1]
 
 
+def test_the_health_check_never_waits_on_a_notification(isolated_db, monkeypatch):
+    """Audit #P4: notify() makes up to three outbound calls in a row (Discord, ntfy,
+    SMTP, each with its own timeout), and the incident, TLS and low-disk alerts used to
+    call it on the check worker itself - so a slow channel held a check slot exactly when
+    many services were going down at once. They go through notify_async() now."""
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(notifications, "notify", lambda *a, **k: release.wait(timeout=10))
+    service = db.list_services()[0]
+    started = time.monotonic()
+    try:
+        health_module._handle_incident_lifecycle(service, previous_status="operational",
+                                                 new_status="down")
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+
+
 def test_maintenance_events_fire_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     sid = db.list_services()[0]["id"]
     db.create_maintenance_window({
         "service_id": sid, "title": "Upgrade", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
@@ -2252,7 +2270,7 @@ def test_lowdisk_threshold_blank_means_disabled(isolated_db):
 def test_check_low_disk_space_fires_once_on_cross_and_once_on_recovery(isolated_db, monkeypatch):
     db.set_setting("lowdisk_percent_threshold", "90")
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
 
     low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(low)
@@ -2269,7 +2287,7 @@ def test_check_low_disk_space_fires_once_on_cross_and_once_on_recovery(isolated_
 
 def test_check_low_disk_space_noop_when_threshold_unset(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
     health_module._check_low_disk_space({"disks": [{"path": "/", "display_name": "/", "percent": 99, "free_gb": 1}]})
     assert calls == []
 
@@ -2283,7 +2301,7 @@ def test_low_disk_alert_state_survives_restart_no_duplicate_notification(isolate
     db.set_setting("lowdisk_percent_threshold", "90")
     db.set_low_disk_alert_state("/", True)
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
 
     still_low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(still_low)

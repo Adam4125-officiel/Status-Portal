@@ -5,6 +5,13 @@
   to appear, and keeping them adjacent is what stops a channel that sends perfectly
   from being invisible on the admin page, or vice versa. The admin route just renders
   whatever that function returns.
+- **The health loop sends with `notify_async()`, never `notify()`** - incident open and
+  resolve, TLS expiry, low disk, maintenance. `notify()` makes up to three outbound
+  calls in a row (Discord, ntfy, SMTP, each with its own timeout); on a check worker
+  that held a slot for up to ~20 s per alert, exactly when many services go down at
+  once (`docs/HISTORY.md` → "Alerts sent from the check worker"). A test of one of
+  these paths patches `notifications.notify_async`, which captures synchronously;
+  patching `notify` instead races the thread.
 - **Email is the third channel, and it needs no new dependency** — `smtplib` and
   `email.message` are stdlib. It counts as configured only when host, from-address
   *and* at least one recipient are all present; a half-filled block reads as "not set

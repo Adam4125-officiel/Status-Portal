@@ -399,7 +399,7 @@ def _check_tls_certificates():
         if inside and not db.get_tls_alert_state(s["id"]):
             when = ("has expired" if expires <= datetime.now(timezone.utc)
                     else f"expires on {expires.date().isoformat()} ({days_left} day(s) left)")
-            notifications.notify("TLS certificate expiring",
+            notifications.notify_async("TLS certificate expiring",
                                   f"The certificate for {s['name']} {when}.")
         db.set_tls_alert_state(s["id"], inside)
     return checked
@@ -452,10 +452,10 @@ def _check_low_disk_space(snapshot):
         was_low = db.get_low_disk_alert_state(path)
         is_low = path in low_disks
         if is_low and not was_low:
-            notifications.notify("Low disk space",
+            notifications.notify_async("Low disk space",
                                   f"{d['display_name']}: {d['percent']}% used ({d['free_gb']} GB free)")
         elif was_low and not is_low:
-            notifications.notify("Disk space back to normal", f"{d['display_name']} is no longer low on space.")
+            notifications.notify_async("Disk space back to normal", f"{d['display_name']} is no longer low on space.")
         db.set_low_disk_alert_state(path, is_low)
 
 
@@ -577,11 +577,11 @@ def _handle_incident_lifecycle(service, previous_status, new_status):
                 service["id"], f"{service['name']} is unreachable", "investigating")
             db.create_incident_update(
                 incident_id, "Automatic health check could not reach this service.", "investigating")
-            notifications.notify("Incident opened", f"{service['name']} is unreachable.")
+            notifications.notify_async("Incident opened", f"{service['name']} is unreachable.")
     elif new_status != "down" and previous_status == "down":
         incident = db.get_open_auto_incident_for_service(service["id"])
         if incident:
-            notifications.notify("Incident resolved", f"{service['name']} has recovered.")
+            notifications.notify_async("Incident resolved", f"{service['name']} has recovered.")
             db.update_incident(incident["id"], {
                 "service_id": service["id"],
                 "title": incident["title"],
@@ -613,13 +613,13 @@ def _handle_integration_incident_lifecycle(integration, previous_reachable, new_
             db.create_incident_update(
                 incident_id, f"Automatic status check for '{integration['name']}' could not reach it.",
                 "investigating")
-            notifications.notify("Incident opened", f"{name}: status check '{integration['name']}' failed.")
+            notifications.notify_async("Incident opened", f"{name}: status check '{integration['name']}' failed.")
     elif new_reachable is True and previous_reachable is False:
         incident = db.get_open_auto_incident_for_service(service_id)
         if incident:
             service = db.get_service(service_id)
             name = service["name"] if service else integration["name"]
-            notifications.notify("Incident resolved", f"{name} has recovered.")
+            notifications.notify_async("Incident resolved", f"{name} has recovered.")
             db.update_incident(incident["id"], {
                 "service_id": service_id,
                 "title": incident["title"],

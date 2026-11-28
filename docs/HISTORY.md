@@ -2628,4 +2628,12 @@ fixes below each landed as their own commit.
   and requests read the result; a refresh that is stuck leaves callers on the last
   reading instead of waiting with it. Unit-tested with a deliberately slow fake; not
   checked against a real sleeping or disconnected drive.
+- **Alerts sent from the check worker (#P4).** The incident, TLS and low-disk alerts
+  called `notifications.notify()` on the health-check worker itself, so a slow webhook
+  or SMTP relay (three channels in a row, 5-10 s timeouts each) held a check slot when
+  many services fail together, which is when alerts come in bursts. They now use
+  `notify_async()`, as maintenance already did. The tests for those paths patched
+  `notify`; they now capture `notify_async` directly - one of them,
+  `test_maintenance_events_fire_notifications`, had only been passing because the
+  notification thread happened to finish before the assertion.
 

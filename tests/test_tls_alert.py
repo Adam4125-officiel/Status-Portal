@@ -19,7 +19,9 @@ def _expiry_in(days):
 @pytest.fixture
 def notified(monkeypatch):
     calls = []
-    monkeypatch.setattr(health_module.notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    # notify_async, captured synchronously: health sends everything off the check thread.
+    monkeypatch.setattr(health_module.notifications, "notify_async",
+                        lambda title, msg: calls.append((title, msg)))
     return calls
 
 
