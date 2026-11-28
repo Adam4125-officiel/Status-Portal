@@ -2578,4 +2578,10 @@ fixes below each landed as their own commit.
   before answering 400. Shown on a scratch copy: an anonymous 20 MB POST was read in full
   and refused with 400 after ~120 ms, while every other admin route answered 413 at once.
   The limit is now raised only for a signed-in admin, after the session hooks.
+- **Unlinked Seerr requests ran as the admin (#S1).** A visitor with no Seerr link got
+  their request sent without `userId` - "unattributed" - which Seerr treats as a request
+  from the API key's owner, i.e. its admin: auto-approved, no quota. Any signed-in
+  Jellyfin user who had never used Seerr could start downloads nobody approved. Such a
+  request is now refused with a message saying how to get linked. Read from the code and
+  Seerr's request handling; not reproduced against a real Seerr.
 
