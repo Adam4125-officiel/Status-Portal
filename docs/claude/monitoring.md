@@ -30,6 +30,16 @@
   and "not published yet" is no reading rather than a caller's own. With no loop
   (tests, an entry point that never started it) or a dead one, callers fall back to
   the old per-call delta.
+- **Disk usage is read by the loop too, on a thread of its own** (`_dispatch_disk_refresh()`
+  each tick, into `_DISK_CACHE`); `get_resource_snapshot()` reads it via `_get_disks()`.
+  `disk_partitions()`/`disk_usage()` used to run in every snapshot - the Server tab, the
+  kiosk, the device API, the main page's high-load badge - and a spun-down disk or a
+  vanished network drive can hold that call for seconds (`docs/HISTORY.md` → "Disk usage
+  read inside the request"). While a refresh is still running, callers get the *last*
+  reading, however old: never wait on the stuck drive in a request. Only with no loop, a
+  dead loop or nothing published yet do they read live. `clear_caches()` bumps
+  `_DISK_CACHE["generation"]` so a refresh already in flight can't publish into the
+  emptied cache. Not verified against a real hung drive (this sandbox has none).
 - **Never `nvmlInit()`/`nvmlShutdown()` per call.** `_get_gpu_snapshot()` initialises
   NVML once, lazily, under `_nvml_lock`, and keeps it initialised for the life of the
   process (`_nvml_state`). On real drivers every init/shutdown cycle leaks ~7 KB of the

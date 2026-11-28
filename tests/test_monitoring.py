@@ -763,6 +763,8 @@ def test_without_a_live_loop_callers_measure_for_themselves(running_loop, monkey
 
 def test_every_tick_publishes_fresh_rates(running_loop, monkeypatch):
     monkeypatch.setattr(monitoring.psutil, "cpu_percent", lambda interval=None, percpu=False: [1.0])
+    # A real disk refresh thread would outlive this test; that part has its own tests.
+    monkeypatch.setattr(monitoring, "_dispatch_disk_refresh", lambda: None)
     monitoring._RATES_CACHE["updated_at"] = None
     monitoring._background_tick()
     assert monitoring._RATES_CACHE["updated_at"] is not None
@@ -853,3 +855,116 @@ def test_clear_caches_does_not_drop_the_nvml_session(monkeypatch):
     monitoring.clear_caches()
     monitoring._get_gpu_snapshot()
     assert calls["init"] == 1 and calls["shutdown"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Disk usage comes from the background loop, not from the request (audit #P3)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def clean_disk_cache():
+    monitoring.clear_caches()
+    with monitoring._disk_job_lock:
+        monitoring._disk_job.update({"running": False, "token": None})
+    yield
+    monitoring.clear_caches()
+    with monitoring._disk_job_lock:
+        monitoring._disk_job.update({"running": False, "token": None})
+
+
+def _no_live_disk_reads(monkeypatch):
+    monkeypatch.setattr(monitoring, "_get_disk_snapshots",
+                        lambda: (_ for _ in ()).throw(AssertionError("live disk read")))
+
+
+def test_a_current_disk_reading_is_served_from_the_cache(running_loop, clean_disk_cache, monkeypatch):
+    monitoring._DISK_CACHE.update({"disks": [{"path": "/cached"}], "updated_at": time.time()})
+    _no_live_disk_reads(monkeypatch)
+    assert monitoring._get_disks() == [{"path": "/cached"}]
+
+
+def test_a_stuck_refresh_serves_the_last_reading_instead_of_waiting(
+        running_loop, clean_disk_cache, monkeypatch):
+    """The failure this exists for: a drive that hangs disk_usage() must not hang every
+    page that shows a disk, too."""
+    monitoring._DISK_CACHE.update({"disks": [{"path": "/old"}], "updated_at": time.time() - 3600})
+    monitoring._disk_job["running"] = True
+    _no_live_disk_reads(monkeypatch)
+    assert monitoring._get_disks() == [{"path": "/old"}]
+
+
+@pytest.mark.parametrize("state", ["no loop", "dead loop", "nothing published"])
+def test_without_a_working_loop_disks_are_read_live(running_loop, clean_disk_cache, monkeypatch, state):
+    if state == "no loop":
+        monkeypatch.setitem(monitoring._CPU_CACHE, "max_age", None)
+        monitoring._DISK_CACHE.update({"disks": [{"path": "/cached"}], "updated_at": time.time()})
+    elif state == "dead loop":
+        monitoring._DISK_CACHE.update({"disks": [{"path": "/cached"}], "updated_at": time.time() - 3600})
+    monkeypatch.setattr(monitoring, "_get_disk_snapshots", lambda: [{"path": "/live"}])
+    assert monitoring._get_disks() == [{"path": "/live"}]
+
+
+def test_a_refresh_publishes_and_never_overlaps_itself(clean_disk_cache, monkeypatch):
+    release = threading.Event()
+    calls = []
+
+    def slow_snapshot():
+        calls.append(1)
+        release.wait(timeout=10)
+        return [{"path": "/fresh"}]
+
+    monkeypatch.setattr(monitoring, "_get_disk_snapshots", slow_snapshot)
+    first = monitoring._dispatch_disk_refresh()
+    assert first is not None
+    assert monitoring._dispatch_disk_refresh() is None  # still running: skipped
+    release.set()
+    first.join(timeout=10)
+    assert calls == [1]
+    assert monitoring._DISK_CACHE["disks"] == [{"path": "/fresh"}]
+    assert monitoring._disk_job["running"] is False
+
+
+def test_a_refresh_started_before_a_cache_clear_does_not_publish(clean_disk_cache, monkeypatch):
+    release = threading.Event()
+
+    def slow_snapshot():
+        release.wait(timeout=10)
+        return [{"path": "/stale"}]
+
+    monkeypatch.setattr(monitoring, "_get_disk_snapshots", slow_snapshot)
+    thread = monitoring._dispatch_disk_refresh()
+    monitoring.clear_caches()
+    release.set()
+    thread.join(timeout=10)
+    assert monitoring._DISK_CACHE["disks"] == []
+    assert monitoring._DISK_CACHE["updated_at"] is None
+
+
+def test_the_loop_tick_dispatches_a_disk_refresh(running_loop, clean_disk_cache, monkeypatch):
+    monkeypatch.setattr(monitoring.psutil, "cpu_percent", lambda interval=None, percpu=False: [1.0])
+    dispatched = []
+    monkeypatch.setattr(monitoring, "_dispatch_disk_refresh", lambda: dispatched.append(1))
+    monitoring._background_tick()
+    assert dispatched == [1]
+
+
+def test_an_abandoned_refresh_cannot_clear_a_newer_refreshs_running_flag(
+        clean_disk_cache, monkeypatch):
+    """A refresh left behind (its flag reset by hand, as a test fixture does) finishing
+    late must not mark the newer, still-running one as done - that would let a second
+    refresh start on top of it. This was a real flaky failure in the suite."""
+    gate_old, gate_new = threading.Event(), threading.Event()
+    gates = [gate_old, gate_new]
+    monkeypatch.setattr(monitoring, "_get_disk_snapshots",
+                        lambda: gates.pop(0).wait(timeout=10) and [])
+    old = monitoring._dispatch_disk_refresh()
+    with monitoring._disk_job_lock:
+        monitoring._disk_job.update({"running": False, "token": None})
+    new = monitoring._dispatch_disk_refresh()
+    gate_old.set()
+    old.join(timeout=10)
+    assert monitoring._disk_job["running"] is True       # still the new one's
+    assert monitoring._dispatch_disk_refresh() is None
+    gate_new.set()
+    new.join(timeout=10)
+    assert monitoring._disk_job["running"] is False
+

@@ -2620,4 +2620,12 @@ fixes below each landed as their own commit.
   large file on a spinning disk). The start-up top-up of `status_daily` had been relying
   on it - its `substr()` filter can't use the date index - so it gained a plain
   `checked_at` bound and now reads by date instead of scanning.
+- **Disk usage read inside the request (#P3).** `get_resource_snapshot()` called
+  `psutil.disk_partitions()` and `disk_usage()` for every volume on every call, which
+  includes the Server tab, the kiosk, the device API and the main page whenever the
+  high-load badge is on. On Windows a spun-down disk or a mapped drive that went away
+  can hold that for seconds. The loop now refreshes disks on its own thread each tick
+  and requests read the result; a refresh that is stuck leaves callers on the last
+  reading instead of waiting with it. Unit-tested with a deliberately slow fake; not
+  checked against a real sleeping or disconnected drive.
 
