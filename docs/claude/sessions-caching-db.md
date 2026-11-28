@@ -129,6 +129,9 @@
   fresh connection per call exactly as before this existed. `db.py` still imports no
   Flask - the scoping is a bare `threading.local()`, wired to the request lifecycle
   only from `app.py`.
+  **Requests for static files (`request.endpoint == "static"`) skip it**, along with
+  the two session hooks (`_is_static_request()`): CSS, JS and the logo read neither,
+  and each file used to open a connection of its own.
   **Anything that replaces `DB_PATH` on disk (`os.replace()`/`os.rename()`) must call
   `db.end_request_scope()` first**, unconditionally, even if it looks like nothing in
   the current request could still be holding the file open.

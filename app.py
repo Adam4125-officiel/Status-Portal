@@ -590,8 +590,17 @@ DB_RESTORE_MAX_BYTES = 128 * 1024 * 1024
 # _enforce_user_session's own settings reads. Harmless either way since get_db()
 # always has a working fallback; this is purely about not leaving a handful of
 # early calls opening their own connection when they didn't have to.
+def _is_static_request():
+    """A request for a file under static/ - CSS, JS, the logo. It reads no database and
+    no session, so the hooks below skip it: each one used to open a SQLite connection
+    and, for a signed-in browser, read the session-timeout settings, per file."""
+    return request.endpoint == "static"
+
+
 @app.before_request
 def _open_scoped_db():
+    if _is_static_request():
+        return
     db.begin_request_scope()
 
 
@@ -616,7 +625,7 @@ def _enforce_session_timeout():
     Server-side rather than relying on the cookie's Max-Age alone: a cookie's expiry
     attribute isn't covered by the signature, so a client that simply keeps sending
     an "expired" cookie would otherwise stay logged in indefinitely."""
-    if not session.get("logged_in"):
+    if _is_static_request() or not session.get("logged_in"):
         return
     # Revoked by a password or 2FA change made elsewhere (see
     # ADMIN_SESSION_EPOCH_SETTING). Same redirect as an expiry, and here for the same
@@ -662,6 +671,8 @@ def _enforce_user_session():
       makes the sync task an actual revocation mechanism. Jellyfin is never
       contacted here - an outage must not sign anybody out, and an unpopulated cache
       never invalidates anyone (see jellyfin_auth.session_user_still_valid)."""
+    if _is_static_request():
+        return
     user = session.get("portal_user")
     if not user:
         return

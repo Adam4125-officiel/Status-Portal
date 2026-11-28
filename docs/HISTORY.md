@@ -2636,4 +2636,7 @@ fixes below each landed as their own commit.
   `notify`; they now capture `notify_async` directly - one of them,
   `test_maintenance_events_fire_notifications`, had only been passing because the
   notification thread happened to finish before the assertion.
+- **Static files paid for the database (#P4, second half).** Every CSS/JS/logo request
+  went through `_open_scoped_db` (a SQLite connection) and, for a signed-in browser, the
+  session-timeout hooks' settings reads. They skip static requests now.
 

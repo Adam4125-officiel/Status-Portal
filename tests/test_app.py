@@ -1008,6 +1008,21 @@ def test_public_pages_and_static_files_keep_their_caching(client):
     resp.close()
 
 
+def test_a_static_file_request_opens_no_database_connection(client, monkeypatch):
+    """CSS, JS and the logo read neither the database nor the session; the hooks used
+    to open a SQLite connection (and, signed in, read two settings) for each file."""
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    opened = []
+    real_open = db._open_connection
+    monkeypatch.setattr(db, "_open_connection", lambda: opened.append(1) or real_open())
+    resp = client.get("/static/css/style.css")
+    assert resp.status_code == 200
+    resp.close()
+    assert opened == []
+    assert client.get("/admin/services").status_code == 200  # the session still works
+    assert opened
+
+
 def test_before_request_hooks_keep_their_order():
     """Two of these depend on running before _check_csrf (see their docstrings), and
     the revocation check lives inside _enforce_session_timeout for that reason. A new
