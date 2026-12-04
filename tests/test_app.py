@@ -2136,10 +2136,56 @@ def test_auto_incident_lifecycle_fires_notifications(isolated_db, monkeypatch):
     service = db.list_services()[0]
 
     health_module._handle_incident_lifecycle(service, previous_status="operational", new_status="down")
+    assert calls == []  # queued for the end of the cycle, not sent from the worker
+    health_module._flush_incident_alerts()
     health_module._handle_incident_lifecycle(service, previous_status="down", new_status="operational")
+    health_module._flush_incident_alerts()
 
-    assert calls[0][0] == "Incident opened"
-    assert calls[1][0] == "Incident resolved"
+    assert calls[0][0] == f"{service['name']} is down"
+    assert calls[1][0] == f"{service['name']} has recovered"
+
+
+def test_services_going_down_in_the_same_cycle_make_one_alert(isolated_db, monkeypatch):
+    """A crashed server takes every service down in one cycle: that is one event, and
+    it used to be one email, Discord post and push per service."""
+    calls = []
+    monkeypatch.setattr(notifications, "notify_async",
+                        lambda title, msg, **kw: calls.append((title, msg, kw)))
+    names = ["Alpha", "Beta", "Gamma"]
+    services = [db.get_service(db.create_service({"name": n, "url": "", "description": ""}))
+                for n in names]
+    for s in services:
+        health_module._handle_incident_lifecycle(s, previous_status="operational", new_status="down")
+    health_module._flush_incident_alerts()
+    assert len(calls) == 1
+    title, message, kw = calls[0]
+    assert title == "3 services are down" and kw["kind"] == "down"
+    assert all(f"**{n}**" in message for n in names)
+
+    calls.clear()
+    for s in services:
+        health_module._handle_incident_lifecycle(s, previous_status="down", new_status="operational")
+    health_module._flush_incident_alerts()
+    assert [c[0] for c in calls] == ["3 services have recovered"]
+    assert "down for" in calls[0][1]
+
+    health_module._flush_incident_alerts()  # nothing left over
+    assert len(calls) == 1
+
+
+def test_a_recovery_says_how_long_it_was_down(isolated_db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(notifications, "notify_async",
+                        lambda title, msg, **kw: calls.append(kw))
+    health_module._queue_incident_alert("recovered", "Jellyfin", since="2000-01-01T00:00:00+00:00")
+    health_module._flush_incident_alerts()
+    assert calls[0]["facts"][1][0] == "Down for" and calls[0]["facts"][1][1].endswith("days")
+
+
+def test_humanize_duration():
+    h = health_module._humanize_duration
+    assert h(20) == "less than a minute" and h(12 * 60) == "12 min"
+    assert h(125 * 60) == "2 h 5 min" and h(3 * 3600) == "3 h" and h(5 * 86400) == "5 days"
 
 
 def test_incident_update_fires_notification(client, monkeypatch):

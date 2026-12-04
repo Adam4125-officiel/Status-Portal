@@ -277,6 +277,13 @@
   per service instead of one per window"). If you add another fan-out event sourced from
   a per-entity list, group it the same way - and remember `notifications.notify()` is
   three channels behind one call, so a duplication bug there is never confined to one.
+- **Auto-incident alerts are queued, never sent from the lifecycle functions.**
+  `_handle_incident_lifecycle()` and `_handle_integration_incident_lifecycle()` call
+  `health._queue_incident_alert()`; `run_health_checks()` sends the cycle's batch with
+  `_flush_incident_alerts()` (outside the cycle's own try, so a late error can't hold it
+  back). A host crash is one event and must be one alert, not one per service
+  (`docs/HISTORY.md` -> "One alert per service when the whole server went down"). A test
+  calling a lifecycle function directly has to flush to see the alert.
 - **`users_opted_into()` and `get_user_preferences()` must agree about a user with no
   preferences row.** Such a user follows the admin's configured defaults - that is what
   their own account page renders - so the broadcast query has to include them too.

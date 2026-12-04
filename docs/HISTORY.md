@@ -2699,3 +2699,18 @@ Seerr request, and reported that everything works. 2.0.1 is rc.2 with only `VERS
 this note changed. Which of the optional checks (the per-client lockout from a phone on
 mobile data, an unlinked Seerr user, an incident round trip) were run was not reported.
 
+
+## 2.1.0 notifications and Markdown (2026-12-04)
+
+### One alert per service when the whole server went down
+
+Every auto-incident sent its own alert from the check worker that noticed it, so a
+crash of the host (the owner's BSOD on SERV-1 was the real-world case) produced one
+email, one Discord post and one ntfy push *per service*, all within the same few
+seconds - a dozen of each for one event. The maintenance path had already been grouped
+per window for the same reason ("One notification per service instead of one per
+window"); incidents had not. They are now queued during the cycle
+(`health._queue_incident_alert()`) and sent at the end of it
+(`_flush_incident_alerts()`): at most one "down" and one "recovered" alert per cycle,
+listing every service, with how long each recovery was down for. Verified with unit
+tests and on the scratch server only; not yet against real channels.
