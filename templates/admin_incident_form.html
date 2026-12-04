@@ -78,7 +78,7 @@
         <span class="badge {{ u.status }}">{{ u.status }}</span>
         <span class="incident__time">{{ u.created_at[:16].replace('T', ' ') }} UTC</span>
       </div>
-      <div class="incident__desc">{{ u.message }}</div>
+      <div class="incident__desc">{{ u.message|richtext }}</div>
     </div>
   </div>
   {% endfor %}

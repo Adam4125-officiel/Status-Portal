@@ -718,7 +718,7 @@ body.no-visitor-controls .topbar { padding-right: 46px; }
   background: var(--border);
   box-shadow: 0 0 0 2px var(--bg-panel);
 }
-.incident-updates__msg { color: var(--text-dim); }
+.incident-updates__msg { color: var(--text-dim); flex: 1 1 12em; min-width: 0; }
 .incident-updates__time {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -751,6 +751,87 @@ body.no-visitor-controls .topbar { padding-right: 46px; }
   color: var(--text-dim);
 }
 .info-block strong { color: var(--text-primary); }
+
+/* ---------------- Markdown (richtext filter -> markdown_render.to_html) ----------------
+   Every admin-written text and the release notes come through here, inside whatever
+   container already sets its size and colour (.announcement__body, .incident__desc...).
+   So this only adds structure: spacing, lists, code, quotes, tables and the five
+   GitHub alerts. Margins collapse at the edges so a one-line message looks exactly
+   like it did before Markdown. */
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 0.7em; }
+.md strong { color: var(--text-primary); font-weight: 600; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 {
+  font-family: var(--font-display);
+  color: var(--text-primary);
+  line-height: 1.3;
+  margin: 1em 0 0.4em;
+}
+.md h1 { font-size: 1.35em; }
+.md h2 { font-size: 1.22em; }
+.md h3 { font-size: 1.1em; }
+.md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { margin: 0 0 0.7em; padding-left: 1.4em; }
+.md li { margin: 0.15em 0; }
+.md li > ul, .md li > ol { margin: 0.15em 0 0; }
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-panel-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  padding: 0.05em 0.35em;
+}
+.md pre {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  line-height: 1.5;
+  background: var(--bg-panel-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin: 0 0 0.8em;
+  overflow-x: auto;
+}
+.md pre code { background: none; border: 0; padding: 0; font-size: 1em; }
+.md blockquote {
+  margin: 0 0 0.8em;
+  padding: 0.1em 0 0.1em 0.9em;
+  border-left: 3px solid var(--border);
+  color: var(--text-dim);
+}
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
+.md s { color: var(--text-faint); }
+.md-table { overflow-x: auto; margin: 0 0 0.8em; }
+.md table { border-collapse: collapse; font-size: 0.95em; }
+.md th, .md td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
+.md th { background: var(--bg-panel-raised); color: var(--text-primary); font-weight: 600; }
+
+/* GitHub-style alerts: > [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION] */
+.md-alert {
+  --alert: var(--brand);
+  --alert-bg: var(--brand-dim);
+  border-left: 4px solid var(--alert);
+  background: color-mix(in srgb, var(--alert-bg) 45%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin: 0 0 0.8em;
+  color: var(--text-primary);
+}
+.md-alert > :last-child { margin-bottom: 0; }
+.md-alert__title {
+  color: var(--alert);
+  font-weight: 600;
+  font-size: 0.9em;
+  letter-spacing: 0.02em;
+  margin: 0 0 0.25em !important;
+}
+.md-alert--tip { --alert: var(--ok); --alert-bg: var(--ok-dim); }
+.md-alert--important { --alert: var(--maint); --alert-bg: var(--maint-dim); }
+.md-alert--warning { --alert: var(--warn); --alert-bg: var(--warn-dim); }
+.md-alert--caution { --alert: var(--crit); --alert-bg: var(--crit-dim); }
 
 .empty-state {
   color: var(--text-faint);
@@ -1233,8 +1314,9 @@ footer.foot {
 /* Release notes on /admin/about. The body is GitHub Markdown rendered through the
    richtext filter, which escapes first and supports only bold/links/line breaks - so
    headings and bullets arrive as the literal characters the release author typed.
-   Deliberately no white-space: pre-wrap here: richtext already turns every newline
-   into a <br>, so preserving the newlines as well would double every line break. */
+   Deliberately no white-space: pre-wrap here: richtext (Markdown, breaks on) already
+   turns every newline into a <br>, so preserving them as well would double every line
+   break. */
 .release-notes {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);

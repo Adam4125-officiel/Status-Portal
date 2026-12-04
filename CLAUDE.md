@@ -101,6 +101,7 @@ have bitten someone on exactly that change.
 | Anything that shells out to the OS | *`docs/claude/conventions.md`: Conventions* → never live-invoke `control_host()`; `_restart_process()` has its own, narrower rule |
 | Anything that ends in a restart | *`docs/claude/testing-and-workflow.md`: Testing/verification habits* → mocks can't tell you the process came back; exercise it live once |
 | The database restore | *`docs/claude/restore-and-restart.md`: Restoring the database* → the order is the safety machinery |
+| Anything that renders admin-written text (announcements, incidents, release notes, emails, Discord posts) | *`docs/claude/markdown.md`: Markdown* → one parser, four outputs; never raw HTML, never `<img>` |
 | A public-page section | *`docs/claude/public-pages.md`: Public page layout* → add the key to `PUBLIC_SECTIONS` |
 | A kiosk view, or anything under `/kiosk` | *`docs/claude/public-pages.md`: Kiosk mode* → the two-level gate, and why it polls instead of reloading |
 | An announcement, or its window | *`docs/claude/announcements.md`: Announcements and their display window* → read-time filtering, and all five public consumers |
@@ -185,6 +186,7 @@ DB-backed Settings pages, not a code edit.
 | Requesting through Seerr (`integrations.request_via_seerr()`) — read before touching it | `docs/claude/search-and-requests.md` |
 | Talking to Jellyfin (`jellyfin_auth.auth_headers()`) — the 12.0 auth migration | `docs/claude/search-and-requests.md` |
 | Cross-repo: gamesportal integration (`integrations.py`, `version_checks.py`, `user_notify.py`, `routes/` — added 2026-09-12) | `docs/claude/gamesportal.md` |
+| Markdown everywhere an admin writes (`markdown_render.py`) — added in 2.1.0 | `docs/claude/markdown.md` |
 | Display device API (`device_api.py`, `GET /api/device/summary`) — added 2026-10-06, v1.10.0; extended in v1.11.0, v1.11.1 and v1.12.0 | `docs/claude/device-api.md` |
 | Keeping rules enforceable (`tests/test_conventions.py`) | `docs/claude/testing-and-workflow.md` |
 | Testing/verification habits (established over many sessions — keep following them) | `docs/claude/testing-and-workflow.md` |

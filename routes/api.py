@@ -13,6 +13,7 @@ from markupsafe import escape
 import db
 import device_api
 import integrations
+import markdown_render
 import monitoring
 import notifications
 import user_notify
@@ -410,7 +411,9 @@ def feed():
     for entry in entries[:30]:
         item = ET.SubElement(channel, "item")
         ET.SubElement(item, "title").text = entry["title"]
-        ET.SubElement(item, "description").text = entry["description"]
+        # Markdown rendered to HTML: feed readers show the description as HTML, and the
+        # raw syntax would read as noise. ElementTree escapes it into the XML.
+        ET.SubElement(item, "description").text = markdown_render.to_html(entry["description"], base_url)
         ET.SubElement(item, "pubDate").text = _rss_date(entry["date"])
         guid = ET.SubElement(item, "guid", isPermaLink="false")
         guid.text = f"{base_url}/#{entry['guid']}"

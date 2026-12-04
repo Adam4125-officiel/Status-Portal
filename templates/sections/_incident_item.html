@@ -15,7 +15,7 @@
       {% for u in i.updates %}
         <div class="incident-updates__row">
           <span class="badge {{ u.status }}">{{ incident_label[u.status] }}</span>
-          <span class="incident-updates__msg">{{ u.message }}</span>
+          <div class="incident-updates__msg">{{ u.message|richtext }}</div>
           <span class="incident-updates__time local-time" data-utc="{{ u.created_at }}">{{ u.created_at[:16].replace('T', ' ') }} UTC</span>
         </div>
       {% endfor %}

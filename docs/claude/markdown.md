@@ -1,0 +1,36 @@
+## Markdown everywhere an admin writes (`markdown_render.py`) — added in 2.1.0
+
+- **One parser, four outputs.** `to_html()` (site: public page, kiosk, admin, RSS),
+  `to_email_html()` (inline styles), `to_discord()` (Discord's dialect) and
+  `to_plain()` (text/plain email part, ntfy). Anything new that shows admin-written
+  text goes through one of these four, never a fifth hand-rolled formatter — the point
+  is that a message reads the same wherever it lands.
+- **The `richtext` Jinja filter is a thin wrapper** around `to_html()` that adds the
+  `.md` container the CSS hangs off. Templates keep using `|richtext`.
+- **Safety is the module's job, not the caller's.** `html=False` escapes raw HTML;
+  `_validate_link` allows only http(s), mailto and site-relative links (`/x`, `#x`);
+  everything else stays literal text. The release notes on `/admin/about` arrive from
+  GitHub and go through the same filter — never switch `html` on.
+- **Images are never rendered as images, in any output.** `![alt](url)` becomes a link
+  to the picture. Asked for explicitly: the portal usually sits behind Cloudflare
+  Access, so an email that fetched from it would show a broken image, and a remote
+  image tells the server who opened what. Don't "improve" this into `<img>`.
+- **Single newlines stay line breaks** (`breaks=True`). Every announcement written
+  before Markdown relied on it; turning it off collapses them into one paragraph.
+- **Bare URLs are linked by our own inline rule (`_autolink`)**, not markdown-it-py's
+  `linkify`, which needs two more packages (linkify-it-py, uc-micro-py) for one regex.
+  Trailing sentence punctuation and an unbalanced `)` are trimmed off.
+- **GitHub alerts** (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) are a core
+  rule (`_mark_alerts`) that tags the blockquote's tokens with `meta["alert"]`; each
+  output renders that its own way. `[!CRITICAL]` is accepted as CAUTION because it is
+  the obvious thing to type and GitHub has no such type. Text on the marker's own line
+  is accepted (GitHub would show a plain quote) — friendlier, and harmless.
+- **Relative links leave the site through `_absolutize()`**: prefixed with the public
+  address (`config`/setting `public_url`) when known, turned back into plain text when
+  not — a `/status` link in an email or a Discord post means nothing on its own.
+- **Discord inside an embed doesn't show `#` headings**, so `to_discord()` turns them
+  into bold lines unless `headings=True`; tables become a monospace code block; text
+  is escaped for `* _ ~ \` |` so a service called `4K_Radarr` doesn't start italics.
+- The help page for people writing messages is the wiki's **Writing messages
+  (Markdown)** page; every admin textarea that is rendered with Markdown links to it.
+  Keep it in step when syntax support changes.
