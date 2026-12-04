@@ -298,6 +298,20 @@ after the merge, not on the feature branch.
 2. **Changelog**: build from `git log <previous-tag>..HEAD --oneline`, grouped
    informally into Added / Fixed / Changed, written as the release body. Keep it
    readable — a person, not a machine, reads this.
+   **Since 2.1.0, write it in the release-notes format v2.1.0 introduced** (asked for
+   by the owner, 2026-12-04). The notes are rendered as Markdown on GitHub *and* on the
+   portal's own *Updates & backups* page, where the owner reads them before updating:
+   - a one-sentence summary on top, then `###` sections with an emoji (`### ✍️ …`,
+     `### 🔔 Notifications`, `### 🐛 Fixes`), with bullets that lead with the change in
+     **bold** and say what it means for the user;
+   - GitHub alerts **where one genuinely fits**, not one of each for the sake of it:
+     `> [!NOTE]` (e.g. "same code as rc.N"), `> [!IMPORTANT]` (something to do after
+     updating, such as a setting to fill in), `> [!TIP]` (a feature worth trying),
+     `> [!WARNING]` (a new dependency, a changed default), `> [!CAUTION]` (a deliberate
+     limit or anything risky). A small patch release may need none.
+   v2.1.0's body on GitHub is the reference example. To see what it will look like in
+   the portal before publishing, run it through `markdown_render.to_html()`, or paste it
+   into an announcement and use the editor's *Preview: Page* button.
 3. **Asset**: `git archive --format=zip -o status-portal-vX.Y.Z.zip HEAD` (or the new
    tag once created). `git archive` only includes tracked files, so it's already clean —
    no `.git`, no `instance/portal.db`, no `.env`, no `__pycache__` — with no manual
