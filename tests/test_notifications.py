@@ -48,8 +48,31 @@ def test_notify_sends_ntfy_payload(monkeypatch):
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert args[0] == "https://ntfy.sh/my-topic"
-    assert b"Incident resolved" in kwargs["data"]
+    assert kwargs["headers"]["Title"] == "Incident resolved"
     assert b"Jellyfin has recovered." in kwargs["data"]
+
+
+def test_ntfy_priority_and_tags_follow_the_kind(isolated_db):
+    down, _ = notifications.ntfy_request("Jellyfin is down", "x", kind="down")
+    up, _ = notifications.ntfy_request("Jellyfin has recovered", "x", kind="recovered")
+    assert int(down["Priority"]) > int(up["Priority"])
+    assert down["Tags"] == "rotating_light"
+
+
+def test_ntfy_keeps_a_non_ascii_title_in_the_body(isolated_db):
+    """ntfy wants RFC 2047 for non-ASCII headers; a raw one raises before sending."""
+    headers, body = notifications.ntfy_request("Médiathèque 🎬 is down", "**gone**")
+    assert "Title" not in headers
+    assert body.splitlines()[0] == "Médiathèque 🎬 is down" and "**" not in body
+
+
+def test_ntfy_click_opens_the_portal_when_its_address_is_known(isolated_db):
+    headers, _ = notifications.ntfy_request("t", "m", action=("Open", "/"))
+    assert "Click" not in headers
+    db.set_setting("public_url", "https://status.example")
+    headers, body = notifications.ntfy_request("t", "m", action=("Open", "/"),
+                                               facts=[("Service", "Jellyfin")])
+    assert headers["Click"] == "https://status.example/" and "Service: Jellyfin" in body
 
 
 def test_notify_swallows_exceptions(monkeypatch):

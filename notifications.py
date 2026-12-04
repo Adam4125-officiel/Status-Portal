@@ -173,12 +173,40 @@ def _send_discord(title, message, allow_mentions=True, **style):
         _logger.warning("Discord webhook failed: %s", e)
 
 
+def ntfy_request(title, message, *, kind="info", tone=None, facts=None, action=None):
+    """(headers, body) for one ntfy push.
+
+    Priority and tags come from message_style.KINDS, so an outage buzzes louder than a
+    recovery and shows its emoji. The body is plain text (markdown_render.to_plain):
+    phone apps don't all render Markdown. The title goes in the Title header when it is
+    plain ASCII; otherwise it stays as the body's first line, because ntfy requires
+    non-ASCII header values to be RFC 2047-encoded and a service name with an accent or
+    emoji would otherwise raise before the request is even sent. `Click` opens the
+    action's page when the public address is known."""
+    style = message_style.kind_for(kind, tone)
+    base_url = db.public_url()
+    body = markdown_render.to_plain(message, base_url)
+    if facts:
+        body += "\n\n" + "\n".join(f"{k}: {v}" for k, v in facts)
+    headers = {"Priority": str(style.ntfy_priority), "Tags": style.ntfy_tags}
+    title = " ".join(str(title).splitlines())
+    if title.isascii():
+        headers["Title"] = title
+    else:
+        body = f"{title}\n{body}"
+    if action:
+        target = action[1]
+        url = target if target.startswith(("http://", "https://")) else (
+            base_url + target if base_url else "")
+        if url and url.isascii():
+            headers["Click"] = url
+    return headers, body
+
+
 def _send_ntfy(title, message, **style):
-    # Title kept in the body rather than a request header - ntfy requires non-ASCII
-    # header values to be RFC 2047-encoded, and a service/incident name with an accent
-    # or emoji would otherwise raise before the request is even sent.
     try:
-        requests.post(config.NTFY_URL, data=f"{title}\n{message}".encode(), timeout=TIMEOUT)
+        headers, body = ntfy_request(title, message, **style)
+        requests.post(config.NTFY_URL, data=body.encode(), headers=headers, timeout=TIMEOUT)
     except Exception as e:
         _logger.warning("ntfy failed: %s", e)
 

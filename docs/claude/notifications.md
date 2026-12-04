@@ -51,6 +51,11 @@
   `user_notify.EVENT_EMAIL_STYLE` (a test makes every event have one) and an
   announcement's type rides along as `notification_queue.tone`. A new kind is one row
   there, not a colour picked in each channel.
+- **ntfy pushes carry `Priority`/`Tags` from `message_style.KINDS`, a `Click` link when
+  the public address is known, and a plain-text body** (`notifications.ntfy_request()`).
+  The `Title` header is used only for an ASCII title — ntfy needs RFC 2047 for anything
+  else and a raw non-ASCII header raises before the request is sent, so such a title
+  stays as the body's first line, as every title did before 2.1.0.
 - **Who an email is for picks its footer** (`audience`: `admin`, `user`, `direct`), and
   the footer answers "why did I get this". `send_email()` infers it from whether
   `recipients` was passed; `send_direct()` passes `direct`. There is deliberately **no
