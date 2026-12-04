@@ -451,7 +451,9 @@ def _gb(value):
         value = float(value)
     except (TypeError, ValueError):
         return "?"
-    return f"{value / 1024:.1f}T" if value >= 1000 else f"{value:.0f}G"
+    if value >= 1000:
+        return f"{value / 1024:.1f}T"
+    return f"{value:.1f}G" if value < 10 else f"{value:.0f}G"
 
 
 def _resource_block(toggles):
@@ -519,16 +521,32 @@ def _vm_line(vms):
     return " · ".join(parts)
 
 
+_ALERT_HEADER_RE = re.compile(r"^(\S+) \*\*(Note|Tip|Important|Warning|Caution)\*\*$")
+
+
 def _announcement_preview(announcement, base_url):
-    """First line of an announcement, Markdown rendered for Discord, plus a link to the
-    page for the rest."""
+    """(field name, value) for an announcement: its title, then its first line of text
+    rendered for Discord, plus a link to the page for the rest. An alert's own header
+    line ("⚠️ **Warning**") is folded into the text it introduces, so the preview shows
+    what the alert says rather than just its type."""
     import markdown_render  # local: keeps this module's import light for the bot thread
     text = markdown_render.to_discord(announcement["message"], base_url)
-    first = next((line.strip("> ").strip() for line in text.splitlines() if line.strip("> ").strip()), "")
+    lines = [line.lstrip(">").strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    first, prefix = "", ""
+    for line in lines:
+        header = _ALERT_HEADER_RE.match(line)
+        if header and not prefix:
+            prefix = header.group(1) + " "
+            continue
+        first = prefix + line
+        break
+    if not first:
+        first = prefix.strip()
     if len(first) > 140:
         first = first[:139].rstrip() + "…"
-    more = f" [Read more]({base_url}/)" if base_url and (len(text) > len(first) + 2) else ""
-    return f"📣 **{_escape_md(announcement['title'])}**\n{first}{more}"
+    more = f" [Read more]({base_url}/)" if base_url and len(lines) > (2 if prefix else 1) else ""
+    return f"📣 {announcement['title']}"[:256], f"{first}{more}"
 
 
 def build_status_data(include):
@@ -600,7 +618,8 @@ def build_status_data(include):
 
     if include.get("announcements"):
         for a in db.list_active_announcements(limit=3):
-            sections.append(("\u200b", [_announcement_preview(a, base_url)], False))
+            name, value = _announcement_preview(a, base_url)
+            sections.append((name, [value], False))
 
     if include.get("highload"):
         try:

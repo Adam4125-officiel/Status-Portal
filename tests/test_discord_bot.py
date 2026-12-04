@@ -202,7 +202,8 @@ def test_build_status_data_respects_include_toggles(isolated_db):
     assert "🚨 Test outage" in sections  # still-open ("investigating") incident
     assert any("Old outage" in line for line in sections["Recent incidents"])  # resolved only
     joined = _all_lines(data)
-    assert "Jellyfin" in joined and "Heads up" in joined and "Doing work tonight." in joined
+    assert "Jellyfin" in joined and "Doing work tonight." in joined
+    assert "📣 Heads up" in sections
 
 
 def test_build_status_data_active_incident_disappears_once_resolved(isolated_db):
@@ -337,8 +338,12 @@ def test_links_need_the_public_address(isolated_db):
 def test_announcement_preview_renders_markdown_for_discord(isolated_db):
     db.create_announcement({"title": "Downtime", "message": "> [!WARNING]\n> paused, not lost\n\nMore."})
     data = discord_bot.build_status_data(dict(_NOTHING, announcements=True))
-    joined = _all_lines(data)
-    assert "📣 **Downtime**" in joined and "[!WARNING]" not in joined and "⚠️ **Warning**" in joined
+    value = _sections(data)["📣 Downtime"][0]
+    assert value.startswith("⚠️ paused, not lost")  # the alert's text, not just its type
+    assert "[!WARNING]" not in value and "Read more" not in value  # no public address
+    db.set_setting("public_url", "https://s.example")
+    value = _sections(discord_bot.build_status_data(dict(_NOTHING, announcements=True)))["📣 Downtime"][0]
+    assert value.endswith("[Read more](https://s.example/)")
 
 
 def test_include_settings_defaults(isolated_db):
