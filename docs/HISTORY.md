@@ -2748,3 +2748,13 @@ verified: how those emails look in real Gmail/Outlook (no SMTP here), a real Dis
 post or `/status` message (no gateway; the mobile two-column layout in particular is an
 assumption about Discord's client), and a real ntfy push (the `Priority`/`Tags`/`Click`
 headers follow ntfy's documentation).
+
+### 2.1.0-rc.1 on the real install, then 2.1.0 (2026-12-04)
+
+The owner installed rc.1 on the real Windows server and went through the test list:
+the email previews page, a test notification read in Gmail on phone and PC, `/status`
+on the Discord mobile app (including the two-column services layout, the part trusted
+least beforehand), and an announcement with `> [!WARNING]` previewed and sent by email
+and Discord. Everything worked first time, and rc.1 was promoted to 2.1.0 the same day.
+Still unexercised for real: the alert grouping during an actual multi-service outage,
+and the notification-queue backoff during a real SMTP/Discord outage.
