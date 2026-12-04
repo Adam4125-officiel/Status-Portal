@@ -76,6 +76,19 @@ EVENT_CHANNEL_PREFERENCE = {
 }
 
 
+# How each event's email looks (message_style.KINDS) and where its button points.
+# Every key of EVENT_CHANNEL_PREFERENCE needs an entry; a test checks it.
+EVENT_EMAIL_STYLE = {
+    "report_reply": ("your_report", ("Read the reply", "/account")),
+    "report_incident": ("your_report", ("Follow it on the status page", "/")),
+    "maintenance": ("maintenance", ("Open the status page", "/")),
+    "request_update": ("your_request", None),
+    "seerr_event": ("your_request", None),
+    "announcement": ("announcement", ("Open the status page", "/")),
+    "gamesportal_request": ("your_request", None),
+}
+
+
 # Events sourced from Seerr, which already emails its own users about these directly -
 # see seerr_email_enabled() below. Both map to an email preference today only through
 # request_update (seerr_event's own email slot is already None in the table above), but
@@ -141,17 +154,18 @@ def clear_caches():
 # ---------------------------------------------------------------------------
 # Queueing (called from request handlers - one INSERT, never a network call)
 # ---------------------------------------------------------------------------
-def notify_user(user_id, event, subject, body):
+def notify_user(user_id, event, subject, body, tone=""):
     """Queues a notification for one Jellyfin user. Safe to call from anywhere,
-    including a request handler, and a no-op when the feature is off."""
+    including a request handler, and a no-op when the feature is off. `body` is
+    Markdown; `tone` recolours it (an announcement's type)."""
     if not user_id or not is_enabled():
         return None
     if event not in EVENT_CHANNEL_PREFERENCE:
         raise ValueError(f"Unknown notification event: {event}")
-    return db.enqueue_notification(user_id, event, subject, body)
+    return db.enqueue_notification(user_id, event, subject, body, tone)
 
 
-def notify_service_subscribers(event, subject, body, exclude_user_id=None):
+def notify_service_subscribers(event, subject, body, exclude_user_id=None, tone=""):
     """Queues the same message for everyone opted into this event via at least one
     channel.
 
@@ -165,7 +179,7 @@ def notify_service_subscribers(event, subject, body, exclude_user_id=None):
     queued = 0
     for user_id in db.users_opted_into(*columns):
         if user_id and user_id != exclude_user_id:
-            db.enqueue_notification(user_id, event, subject, body)
+            db.enqueue_notification(user_id, event, subject, body, tone)
             queued += 1
     return queued
 
@@ -444,11 +458,11 @@ scheduler.register(
 # own hard timeouts, so this is bounded, and the admin gets the real error back
 # ("Discord refused the DM...") instead of a queued row they'd have to go check.
 # ---------------------------------------------------------------------------
-def send_direct(user_id, channel, subject, body):
+def send_direct(user_id, channel, subject, body, kind="message"):
     """Sends one message to one person on one channel right now. Returns (ok, detail).
 
     channel is 'discord' or 'email'. Never touches EVENT_CHANNEL_PREFERENCE - this is
-    not a queued, preference-gated notification."""
+    not a queued, preference-gated notification. `kind` is "message" or "test"."""
     email, discord_id = contact_for(user_id)
     if channel == "discord":
         if not discord_id:
@@ -457,7 +471,8 @@ def send_direct(user_id, channel, subject, body):
     if channel == "email":
         if not email:
             return False, "This person has no email address on file."
-        if notifications.send_email(subject, body, recipients=[email]):
+        if notifications.send_email(subject, body, recipients=[email], kind=kind,
+                                    audience="direct"):
             return True, f"Sent to {email}."
         return False, "Send failed (see the log)."
     raise ValueError(f"Unknown channel: {channel}")
@@ -508,7 +523,9 @@ def deliver(row):
         ok, error = discord_bot.send_dm(discord_id, f"**{row['subject']}**\n{row['body']}")
         delivered.append("discord") if ok else errors.append(f"discord: {error}")
     if send_email:
-        if notifications.send_email(row["subject"], row["body"], recipients=[email]):
+        kind, action = EVENT_EMAIL_STYLE.get(row["event"], ("info", None))
+        if notifications.send_email(row["subject"], row["body"], recipients=[email], kind=kind,
+                                    tone=row.get("tone") or None, action=action, audience="user"):
             delivered.append("email")
         else:
             errors.append("email: send failed (see the log)")

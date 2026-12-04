@@ -728,7 +728,8 @@ def init_db():
             created_at TEXT NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
             sent_at TEXT,
-            last_error TEXT NOT NULL DEFAULT ''
+            last_error TEXT NOT NULL DEFAULT '',
+            tone TEXT NOT NULL DEFAULT ''
         )
     """)
 
@@ -858,6 +859,9 @@ def init_db():
     # what came of it. No FK constraint: _ensure_column can't add one to an existing
     # table, so a deleted incident is handled by the LEFT JOIN reading it instead.
     _ensure_column(conn, "problem_reports", "incident_id", "INTEGER")
+    # An announcement's type (info/success/warning/critical), so its email is coloured
+    # like the banner. '' for everything else - the event alone decides those.
+    _ensure_column(conn, "notification_queue", "tone", "TEXT NOT NULL DEFAULT ''")
     conn.commit()
 
     # Write-ahead logging. SQLite's default rollback journal takes a database-wide
@@ -2975,16 +2979,16 @@ def seerr_contacts_synced_at():
 MAX_NOTIFICATION_ATTEMPTS = 5
 
 
-def enqueue_notification(user_id, event, subject, body):
+def enqueue_notification(user_id, event, subject, body, tone=""):
     """Queues one notification. Cheap enough to call from a request handler: one INSERT,
     no network."""
     if not user_id:
         return None
     conn = get_db()
     cur = conn.execute("""
-        INSERT INTO notification_queue (user_id, event, subject, body, created_at)
-        VALUES (?, ?, ?, ?, ?)
-    """, (user_id, event, subject, body, now_iso()))
+        INSERT INTO notification_queue (user_id, event, subject, body, created_at, tone)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (user_id, event, subject, body, now_iso(), tone or ""))
     conn.commit()
     new_id = cur.lastrowid
     conn.close()

@@ -276,7 +276,9 @@ def _dispatch_announcement_send(aid, title, message, channels):
         if not user_notify.is_enabled():
             notes.append("email: per-user notifications are switched off — see Notifications.")
         else:
-            recipient_count = user_notify.notify_service_subscribers("announcement", title, message)
+            announcement = db.get_announcement(aid) or {}
+            recipient_count = user_notify.notify_service_subscribers(
+                "announcement", title, message, tone=announcement.get("type", ""))
             notes.append(f"email: queued for {recipient_count} recipient(s).")
 
     send_id = db.record_announcement_send(aid, title, ",".join(channels), recipient_count)
@@ -407,7 +409,8 @@ def admin_incident_new():
         db.create_incident(request.form, service_ids)
         names = [db.get_service(sid)["name"] for sid in service_ids if db.get_service(sid)]
         prefix = f"{', '.join(names)}: " if names else ""
-        notifications.notify_async("Incident opened", f"{prefix}{request.form.get('title', '')}")
+        notifications.notify_async("Incident opened", f"{prefix}{request.form.get('title', '')}",
+                                   kind="incident")
         flash("Incident recorded.", "success")
         return redirect(url_for("admin_incidents"))
     return render_template("admin_incident_form.html", incident=None, services=services, active="incidents")
@@ -456,7 +459,8 @@ def admin_incident_add_update(iid):
             "description": incident["description"],
             "status": status,
         })
-        notifications.notify_async(f"Incident update — {status}", f"{incident['title']}: {message}")
+        notifications.notify_async(f"Incident update — {status}", f"{incident['title']}: {message}",
+                                   kind="recovered" if status == "resolved" else "incident_update")
         flash("Update posted.", "success")
     return redirect(url_for("admin_incident_edit", iid=iid))
 

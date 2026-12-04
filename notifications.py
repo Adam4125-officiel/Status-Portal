@@ -10,17 +10,18 @@ adjacent on purpose: `notify()` (so it actually sends) and `channel_summary()` (
 admin page knows it exists). A channel that sends perfectly but is invisible on
 /admin/notifications, or vice versa, is the failure mode that split causes.
 """
-import html
 import logging
 import smtplib
 import ssl
 import threading
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 
 import requests
 
 import config
 import db
+import message_style
 
 _logger = logging.getLogger(__name__)
 
@@ -98,18 +99,25 @@ def channel_summary():
     ]
 
 
-def notify(title, message, *, allow_mentions=True):
+def notify(title, message, *, allow_mentions=True, kind="info", tone=None, facts=None,
+           action=("Open the status page", "/")):
     """Sends `title`/`message` to every configured channel. No-op if none are set.
+
+    `message` is Markdown (markdown_render): each channel renders it its own way.
+    `kind`/`tone` pick the colours, label and urgency (message_style.KINDS); `facts`
+    is a list of (label, value) rows and `action` a (label, path) button, both shown
+    where the channel can show them. Links need the public address (db.public_url()).
 
     allow_mentions=False is for a message carrying text a stranger wrote (the public
     report form): Discord then pings nobody, whatever "@everyone" or role mention the
     text contains. Everything else keeps the default, so its posts are unchanged."""
+    style = {"kind": kind, "tone": tone, "facts": facts, "action": action}
     if config.DISCORD_WEBHOOK_URL:
-        _send_discord(title, message, allow_mentions=allow_mentions)
+        _send_discord(title, message, allow_mentions=allow_mentions, **style)
     if config.NTFY_URL:
-        _send_ntfy(title, message)
+        _send_ntfy(title, message, **style)
     if email_configured():
-        send_email(title, message)
+        send_email(title, message, **style)
 
 
 def notify_async(title, message, **kwargs):
@@ -128,7 +136,7 @@ def notify_async(title, message, **kwargs):
                      daemon=True).start()
 
 
-def _send_discord(title, message, allow_mentions=True):
+def _send_discord(title, message, allow_mentions=True, **style):
     payload = {"content": f"**{title}**\n{message}"}
     if not allow_mentions:
         payload["allowed_mentions"] = {"parse": []}
@@ -138,7 +146,7 @@ def _send_discord(title, message, allow_mentions=True):
         _logger.warning("Discord webhook failed: %s", e)
 
 
-def _send_ntfy(title, message):
+def _send_ntfy(title, message, **style):
     # Title kept in the body rather than a request header - ntfy requires non-ASCII
     # header values to be RFC 2047-encoded, and a service/incident name with an accent
     # or emoji would otherwise raise before the request is even sent.
@@ -148,41 +156,65 @@ def _send_ntfy(title, message):
         _logger.warning("ntfy failed: %s", e)
 
 
-def build_email(subject, message, recipients):
-    """A multipart/alternative message: plain text first, then a minimal HTML part.
+def _site_name():
+    try:
+        return db.get_setting("site_name", "Server") or "Server"
+    except Exception:
+        return "Server"
 
-    The HTML is built here with html.escape() rather than through a Jinja template on
-    purpose. This module deliberately doesn't import Flask - it's called from the
-    background health-check thread, where there is no request or app context to render
-    a template in - and an email body is small enough that a template engine buys
-    nothing. Every interpolated value is escaped; nothing here is ever marked safe.
+
+def build_email(subject, message, recipients, *, kind="info", tone=None, facts=None,
+                action=None, audience="admin"):
+    """A multipart/alternative message: plain text first, then the HTML layout from
+    message_style.render_email() - both built from the same Markdown `message`.
+
+    Built without Jinja on purpose: this module deliberately doesn't import Flask - it's
+    called from the background health-check thread, where there is no request or app
+    context to render a template in. render_email() escapes every interpolated value;
+    nothing is ever marked safe.
 
     Plain text is set first because in multipart/alternative the *last* part is the
     preferred one, so this offers HTML to clients that want it and text to those that
-    don't, which is the right way round."""
+    don't, which is the right way round.
+
+    Date and Message-ID are set here because nothing else does: smtplib sends exactly
+    the headers it is given, and a message without them scores worse with spam filters
+    (and some servers add a Message-ID that names the relay, not us)."""
     # A header can't contain a line break (EmailMessage raises ValueError), and callers
     # such as /api/notify/* pass free text; flatten it rather than let notify() raise.
     subject = " ".join(str(subject).splitlines())
+    html_body, text_body = message_style.render_email(
+        subject, message, kind=kind, tone=tone, facts=facts, action=action,
+        audience=audience, site_name=_site_name(), base_url=db.public_url())
     email = EmailMessage()
     email["Subject"] = subject
     email["From"] = config.SMTP_FROM
     email["To"] = ", ".join(recipients)
-    email.set_content(f"{subject}\n\n{message}\n\n-- \nSent by your Status Portal.")
-    email.add_alternative(f"""<html><body style="font-family: -apple-system, Segoe UI, Roboto, sans-serif;
-   line-height: 1.5; color: #1a1d24;">
-  <h2 style="margin: 0 0 12px; font-size: 18px;">{html.escape(subject)}</h2>
-  <p style="margin: 0 0 16px; white-space: pre-wrap;">{html.escape(message)}</p>
-  <p style="margin: 0; font-size: 12px; color: #6b7280;">Sent by your Status Portal.</p>
-</body></html>""", subtype="html")
+    email["Date"] = formatdate(localtime=True)
+    email["Message-ID"] = make_msgid(domain=_sender_domain())
+    email.set_content(text_body)
+    email.add_alternative(html_body, subtype="html")
     return email
 
 
-def send_email(subject, message, recipients=None):
+def _sender_domain():
+    """The From address's domain, for the Message-ID - so it identifies the sender
+    rather than this machine's hostname (often something like DESKTOP-1A2B3C)."""
+    address = parseaddr(config.SMTP_FROM or "")[1]
+    domain = address.rpartition("@")[2].strip()
+    return domain or None
+
+
+def send_email(subject, message, recipients=None, *, kind="info", tone=None, facts=None,
+               action=None, audience=None):
     """Sends one email. `recipients` defaults to the admin alert list, and is a
     parameter so per-user notifications can reuse this without going near PORTAL_SMTP_TO.
+    `audience` picks the footer ("admin", "user", "direct"); left out, it follows from
+    whether `recipients` was given.
 
     Best-effort like every other channel here: returns True/False rather than raising,
     so a caller that wants to record delivery can, and one that doesn't can ignore it."""
+    explicit_recipients = recipients
     recipients = recipients if recipients is not None else email_recipients()
     # Last line of defence, and the only one that covers the admin recipient list too -
     # that is a free-text field, and a typo there used to reach the SMTP server and come
@@ -195,7 +227,10 @@ def send_email(subject, message, recipients=None):
     recipients = deliverable
     if not (config.SMTP_HOST and config.SMTP_FROM and recipients):
         return False
-    email = build_email(subject, message, recipients)
+    if audience is None:
+        audience = "admin" if explicit_recipients is None else "user"
+    email = build_email(subject, message, recipients, kind=kind, tone=tone, facts=facts,
+                        action=action, audience=audience)
     try:
         with _smtp_connection() as smtp:
             if config.SMTP_USERNAME:

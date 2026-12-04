@@ -125,7 +125,7 @@ def test_delivery_uses_both_channels_when_both_are_set(enabled, monkeypatch):
     db.set_user_preferences("u1", notify_email="me@example.invalid", notify_discord_id="123")
     emails, dms = [], []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     monkeypatch.setattr(discord_bot, "send_dm", lambda uid, text: (dms.append(uid), (True, ""))[1])
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     user_notify.run_delivery_task()
@@ -150,7 +150,7 @@ def test_the_preference_is_checked_at_delivery_time(enabled, monkeypatch):
     db.set_user_preferences("u1", notify_email_reports=False)
     sent = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: sent.append(s) or True)
+                        lambda s, b, recipients=None, **kw: sent.append(s) or True)
     user_notify.run_delivery_task()
     assert sent == []
 
@@ -162,7 +162,7 @@ def test_channels_are_gated_independently(enabled, monkeypatch):
                              notify_email_reports=True, notify_discord_reports=False)
     emails, dms = [], []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     monkeypatch.setattr(discord_bot, "send_dm", lambda uid, text: (dms.append(uid), (True, ""))[1])
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     user_notify.run_delivery_task()
@@ -178,7 +178,7 @@ def test_seerr_events_are_discord_only(enabled, monkeypatch):
                              notify_discord_seerr_events=True)
     emails = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     monkeypatch.setattr(discord_bot, "send_dm", lambda uid, text: (True, ""))
     user_notify.notify_user("u1", "seerr_event", "Subject", "Body")
     user_notify.run_delivery_task()
@@ -193,7 +193,7 @@ def test_seerr_sourced_email_is_suppressed_by_default(enabled, monkeypatch):
                             notify_email_requests=True)
     emails = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     user_notify.notify_user("u1", "request_update", "Subject", "Body")
     user_notify.run_delivery_task()
     assert emails == []
@@ -206,7 +206,7 @@ def test_seerr_sourced_email_sends_once_the_admin_turns_it_on(enabled, monkeypat
                             notify_email_requests=True)
     emails = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     user_notify.notify_user("u1", "request_update", "Subject", "Body")
     user_notify.run_delivery_task()
     assert emails == [["me@example.invalid"]]
@@ -229,7 +229,7 @@ def test_seerr_email_suppression_does_not_touch_non_seerr_events(enabled, monkey
     db.set_user_preferences("u1", notify_email="me@example.invalid", notify_email_reports=True)
     emails = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: emails.append(recipients) or True)
+                        lambda s, b, recipients=None, **kw: emails.append(recipients) or True)
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     user_notify.run_delivery_task()
     assert emails == [["me@example.invalid"]]
@@ -387,7 +387,7 @@ def test_notify_user_reports_not_queued_while_the_feature_is_off(isolated_db):
 
 def test_a_failed_send_is_retried_then_given_up_on(enabled, monkeypatch):
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: False)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: False)
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     for _ in range(db.MAX_NOTIFICATION_ATTEMPTS):
         user_notify.run_delivery_task()
@@ -399,7 +399,7 @@ def test_partial_delivery_counts_as_sent(enabled, monkeypatch):
     """Retrying would re-deliver to the channel that already worked, which is worse
     than one missing copy on the other."""
     db.set_user_preferences("u1", notify_email="me@example.invalid", notify_discord_id="123")
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     monkeypatch.setattr(discord_bot, "send_dm", lambda uid, text: (False, "not connected"))
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     user_notify.run_delivery_task()
@@ -412,7 +412,7 @@ def test_one_bad_row_does_not_stop_the_drain(enabled, monkeypatch):
     user_notify.notify_user("bad", "report_reply", "First", "Body")
     user_notify.notify_user("good", "report_reply", "Second", "Body")
 
-    def flaky(subject, body, recipients=None):
+    def flaky(subject, body, recipients=None, **kw):
         if recipients == ["bad@example.invalid"]:
             raise RuntimeError("boom")
         return True
@@ -430,7 +430,7 @@ def test_the_task_skips_rather_than_failing_when_switched_off(isolated_db):
 def test_delivered_rows_are_eventually_pruned(enabled, monkeypatch):
     """This table would otherwise grow forever, exactly like status_history did."""
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     nid = user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     user_notify.run_delivery_task()
     conn = db.get_db()
@@ -524,7 +524,7 @@ def test_maintenance_email_is_skipped_when_already_on_the_admin_alert_list(
     copy. Reported 2026-09-05. The admin alert is the one that must win."""
     sent = []
     monkeypatch.setattr(user_notify.notifications, "send_email",
-                        lambda s_, b, recipients=None: sent.append(recipients) or True)
+                        lambda s_, b, recipients=None, **kw: sent.append(recipients) or True)
     monkeypatch.setattr(user_notify.notifications, "email_recipients",
                         lambda: ["Me@Example.com"])
     db.set_setting("user_notifications_enabled", "1")
@@ -543,7 +543,7 @@ def test_only_maintenance_is_suppressed_that_way(isolated_db, monkeypatch):
     request arrived" at all, so those must still reach an admin like anyone else."""
     sent = []
     monkeypatch.setattr(user_notify.notifications, "send_email",
-                        lambda s_, b, recipients=None: sent.append(recipients) or True)
+                        lambda s_, b, recipients=None, **kw: sent.append(recipients) or True)
     monkeypatch.setattr(user_notify.notifications, "email_recipients",
                         lambda: ["me@example.com"])
     db.set_setting("user_notifications_enabled", "1")
@@ -581,7 +581,7 @@ def test_delivery_uses_contact_details_seerr_knows_about(isolated_db, monkeypatc
     details" - even though the admin's own Send-test button reached them fine."""
     sent = []
     monkeypatch.setattr(user_notify.notifications, "send_email",
-                        lambda s_, b, recipients=None: sent.append(recipients) or True)
+                        lambda s_, b, recipients=None, **kw: sent.append(recipients) or True)
     monkeypatch.setattr(user_notify.notifications, "email_recipients", list)
     db.set_setting("user_notifications_enabled", "1")
     db.replace_seerr_contacts([{"jellyfin_user_id": "u1", "seerr_user_id": "7",
@@ -630,7 +630,7 @@ def test_send_direct_email_uses_the_stored_address(isolated_db, monkeypatch):
     db.set_user_preferences("u1", notify_email="me@example.invalid")
     sent = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: sent.append((s, b, recipients)) or True)
+                        lambda s, b, recipients=None, **kw: sent.append((s, b, recipients)) or True)
     ok, detail = user_notify.send_direct("u1", "email", "Subject", "Body")
     assert ok and sent == [("Subject", "Body", ["me@example.invalid"])]
 
@@ -659,7 +659,7 @@ def test_send_direct_ignores_the_recipients_own_preferences(isolated_db, monkeyp
     db.set_user_preferences("u1", notify_email="me@example.invalid",
                             notify_email_reports=False, notify_email_requests=False,
                             notify_email_maintenance=False)
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     ok, _ = user_notify.send_direct("u1", "email", "Subject", "Body")
     assert ok
 
@@ -682,7 +682,7 @@ def test_admin_test_discord_route_reports_the_real_failure(client, monkeypatch):
 def test_admin_test_email_route_succeeds(client, monkeypatch):
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/test/email", follow_redirects=True)
     assert resp.status_code == 200
@@ -704,7 +704,7 @@ def test_admin_message_route_sends_by_email(client, monkeypatch):
     db.set_user_preferences("u1", notify_email="me@example.invalid")
     sent = []
     monkeypatch.setattr(notifications, "send_email",
-                        lambda s, b, recipients=None: sent.append((s, b, recipients)) or True)
+                        lambda s, b, recipients=None, **kw: sent.append((s, b, recipients)) or True)
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "email", "body": "Your report is being looked at."},
@@ -720,7 +720,7 @@ def test_admin_message_route_ignores_the_recipients_own_preferences(client, monk
     db.set_user_preferences("u1", notify_email="me@example.invalid",
                             notify_email_reports=False, notify_email_requests=False,
                             notify_email_maintenance=False)
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/users/u1/message",
                        data={"channel": "email", "body": "Hi there"}, follow_redirects=True)
@@ -764,7 +764,7 @@ def test_admin_message_route_keeps_no_history(client, monkeypatch):
     """Explicitly scoped as a one-off, unlike the announcement send log."""
     db.replace_jellyfin_users([{"id": "u1", "name": "adam"}])
     db.set_user_preferences("u1", notify_email="me@example.invalid")
-    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None: True)
+    monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: True)
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     client.post("/admin/users/u1/message", data={"channel": "email", "body": "hi"})
     assert db.notification_queue_summary() == {"pending": 0, "sent": 0, "failed": 0}
@@ -1781,3 +1781,26 @@ def test_save_contact_rejects_a_non_numeric_discord_id(enabled):
     ok, message = user_notify.save_contact("u1", discord_id="abc; drop")
     assert ok is False
     assert db.get_user_preferences("u1")["notify_discord_id"] == ""
+
+
+def test_every_event_has_an_email_style():
+    """A new event without an entry would fall back to the generic "Notice" look,
+    with no button - quietly worse, not broken, so nothing else would catch it."""
+    import message_style
+    assert set(user_notify.EVENT_EMAIL_STYLE) == set(user_notify.EVENT_CHANNEL_PREFERENCE)
+    for kind, _action in user_notify.EVENT_EMAIL_STYLE.values():
+        assert kind in message_style.KINDS
+
+
+def test_delivery_styles_the_email_by_event_and_tone(isolated_db, monkeypatch):
+    sent = []
+    monkeypatch.setattr(user_notify, "is_enabled", lambda: True)
+    monkeypatch.setattr(user_notify, "contact_for", lambda uid: ("a@example.com", ""))
+    monkeypatch.setattr(notifications, "send_email",
+                        lambda s_, b, recipients=None, **kw: sent.append(kw) or True)
+    db.enqueue_notification("u1", "announcement", "Downtime", "Body", tone="critical")
+    row = db.pending_notifications()[0]
+    assert row["tone"] == "critical"  # the column round-trips through the queue
+    user_notify.deliver(row)
+    assert sent and sent[0]["kind"] == "announcement" and sent[0]["tone"] == "critical"
+    assert sent[0]["audience"] == "user" and sent[0]["action"][1] == "/"

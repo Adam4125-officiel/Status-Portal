@@ -402,7 +402,7 @@ def admin_notifications_test():
     point of the button."""
     notifications.notify("Test notification",
                           "This is a test from your status portal. If you can read this, "
-                          "notifications are working.")
+                          "notifications are working.", kind="test")
     flash("Test notification sent. Check your channel(s) - delivery failures are "
           "logged, not reported back here.", "success")
     return redirect(url_for("admin_notifications"))

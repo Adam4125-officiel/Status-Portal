@@ -133,7 +133,7 @@ def _process_maintenance_and_notify():
         listed = ", ".join(names)
         phrase = _service_list_phrase(names)
         verb = "is" if len(names) == 1 else "are"
-        notifications.notify_async(title, f"{listed}: {window_title}")
+        notifications.notify_async(f"{title}: {listed}", f"{listed}: {window_title}", kind="maintenance")
         # And the visitors who asked to hear about service events. Queued from this
         # background thread exactly as it would be from a request handler - the queue
         # is what keeps delivery off whichever thread noticed the event.
@@ -400,8 +400,9 @@ def _check_tls_certificates():
         if inside and not db.get_tls_alert_state(s["id"]):
             when = ("has expired" if expires <= datetime.now(timezone.utc)
                     else f"expires on {expires.date().isoformat()} ({days_left} day(s) left)")
-            notifications.notify_async("TLS certificate expiring",
-                                  f"The certificate for {s['name']} {when}.")
+            notifications.notify_async(f"TLS certificate for {s['name']} expiring",
+                                       f"The certificate for {s['name']} {when}.",
+                                       kind="warning")
         db.set_tls_alert_state(s["id"], inside)
     return checked
 
@@ -453,10 +454,14 @@ def _check_low_disk_space(snapshot):
         was_low = db.get_low_disk_alert_state(path)
         is_low = path in low_disks
         if is_low and not was_low:
-            notifications.notify_async("Low disk space",
-                                  f"{d['display_name']}: {d['percent']}% used ({d['free_gb']} GB free)")
+            notifications.notify_async(f"Low disk space on {d['display_name']}",
+                                       f"{d['display_name']}: {d['percent']}% used ({d['free_gb']} GB free)",
+                                       kind="warning",
+                                       facts=[("Disk", d["display_name"]), ("Used", f"{d['percent']}%"),
+                                              ("Free", f"{d['free_gb']} GB")])
         elif was_low and not is_low:
-            notifications.notify_async("Disk space back to normal", f"{d['display_name']} is no longer low on space.")
+            notifications.notify_async(f"Disk space back to normal on {d['display_name']}",
+                                       f"{d['display_name']} is no longer low on space.", kind="recovered")
         db.set_low_disk_alert_state(path, is_low)
 
 

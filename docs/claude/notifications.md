@@ -36,11 +36,33 @@
   both STARTTLS and SSL). `PORTAL_SMTP_VERIFY_TLS=false` is the explicit opt-out for a
   self-signed local relay. `build_email()` flattens line breaks in the subject to
   spaces, since a header can't hold them and `notify()` must never raise.
-- **The HTML body is built with `html.escape()`, not a Jinja template.**
-  `notifications.py` is called from the background health-check thread, where there is
-  no app or request context to render a template in — and this module deliberately
-  doesn't import Flask. Plain text is set *first* because in `multipart/alternative`
-  the last part is the preferred one.
+- **The email layout lives in `message_style.render_email()`, built with `html.escape()`
+  and f-strings, not a Jinja template.** `notifications.py` is called from the background
+  health-check thread, where there is no app or request context, and neither module
+  imports Flask. The body is Markdown (`markdown_render.to_email_html()` for the HTML
+  part, `to_plain()` for the text part). Plain text is set *first* because in
+  `multipart/alternative` the last part is the preferred one. Table layout + inline
+  styles is deliberate (Gmail/Outlook); the `<style>` block carries only dark-mode
+  overrides. **Nothing remote, ever** — no images, no web fonts: the portal is often
+  behind Cloudflare Access, and a remote resource is also a read receipt (a test pins it).
+- **`message_style.KINDS` is the one table of how each kind of message looks** — email
+  label/colours, Discord embed colour, ntfy priority/tags. `notify(..., kind=, tone=,
+  facts=, action=)` carries it to every channel; per-user emails get theirs from
+  `user_notify.EVENT_EMAIL_STYLE` (a test makes every event have one) and an
+  announcement's type rides along as `notification_queue.tone`. A new kind is one row
+  there, not a colour picked in each channel.
+- **Who an email is for picks its footer** (`audience`: `admin`, `user`, `direct`), and
+  the footer answers "why did I get this". `send_email()` infers it from whether
+  `recipients` was passed; `send_direct()` passes `direct`. There is deliberately **no
+  `List-Unsubscribe` header**: the owner decided people turn notifications off by
+  signing in to their account page, not from the email.
+- **`build_email()` sets `Date` and `Message-ID`** (domain taken from `PORTAL_SMTP_FROM`).
+  smtplib sends only the headers it is given, and their absence counts against the
+  message with spam filters.
+- **Alert titles name the thing** ("Low disk space on D:", "Maintenance started: Jellyfin,
+  Seerr", "TLS certificate for Wiki expiring"), because the title is the email subject
+  and the push notification's first line — "Low disk space" alone says nothing in an
+  inbox list.
 - **There are two email systems here and they are not the same thing - say so wherever
   either is edited.** `notifications.notify()` -> `send_email()` goes to the *admin
   alert list* (`smtp_recipients`) and deliberately ignores every per-user preference:

@@ -1,4 +1,5 @@
 import config
+import db
 import notifications
 
 
@@ -245,6 +246,80 @@ def test_the_html_body_escapes_its_inputs(monkeypatch):
     assert "&lt;script&gt;" in body
 
 
+def _html_part(message):
+    return [p for p in message.walk() if p.get_content_type() == "text/html"][0].get_content()
+
+
+def _text_part(message):
+    return [p for p in message.walk() if p.get_content_type() == "text/plain"][0].get_content()
+
+
+def test_the_email_has_date_and_a_message_id_from_the_senders_domain(monkeypatch):
+    """Nothing else adds them - smtplib sends exactly the headers it's given - and
+    their absence counts against the message with spam filters."""
+    _configure_email(monkeypatch, SMTP_FROM="Status <alerts@status.example>")
+    message = notifications.build_email("s", "m", ["a@example.com"])
+    assert message["Date"]
+    assert message["Message-ID"].startswith("<") and message["Message-ID"].endswith("@status.example>")
+
+
+def test_the_body_is_markdown_in_both_parts(monkeypatch):
+    _configure_email(monkeypatch)
+    message = notifications.build_email("s", "> [!WARNING]\n> **careful** now", ["a@example.com"])
+    assert "<strong" in _html_part(message) and "#d97706" in _html_part(message)
+    text = _text_part(message)
+    assert "WARNING:" in text and "careful now" in text and "**" not in text
+
+
+def test_the_kind_colours_the_email(monkeypatch):
+    _configure_email(monkeypatch)
+    down = _html_part(notifications.build_email("s", "m", ["a@example.com"], kind="down"))
+    up = _html_part(notifications.build_email("s", "m", ["a@example.com"], kind="recovered"))
+    assert "#e5484d" in down and "#2fb67c" in up
+
+
+def test_the_button_needs_the_public_address(isolated_db, monkeypatch):
+    _configure_email(monkeypatch)
+    action = ("Open the status page", "/")
+    without = notifications.build_email("s", "m", ["a@example.com"], action=action)
+    assert "Open the status page" not in _html_part(without)
+    db.set_setting("public_url", "https://status.example")
+    with_url = notifications.build_email("s", "m", ["a@example.com"], action=action)
+    assert 'href="https://status.example/"' in _html_part(with_url)
+    assert "Open the status page: https://status.example/" in _text_part(with_url)
+
+
+def test_the_footer_says_why_the_email_arrived(monkeypatch):
+    _configure_email(monkeypatch)
+    admin = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="admin"))
+    user = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="user"))
+    direct = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="direct"))
+    assert "admin alert list" in admin
+    assert "notification settings" in user
+    assert "Sent to you by the admin" in direct
+
+
+def test_the_email_never_references_anything_remote(isolated_db, monkeypatch):
+    """No images and no web fonts: the portal is often behind Cloudflare Access, and a
+    remote resource in an email is also a read receipt."""
+    _configure_email(monkeypatch)
+    db.set_setting("public_url", "https://status.example")
+    body = _html_part(notifications.build_email(
+        "s", "![logo](https://status.example/logo.png) [x](/account)", ["a@example.com"],
+        action=("Open", "/")))
+    assert "<img" not in body and "@import" not in body and "src=" not in body
+
+
+def test_send_email_footer_follows_who_it_was_sent_to(monkeypatch):
+    _configure_email(monkeypatch)
+    monkeypatch.setattr(notifications, "_smtp_connection", lambda: _FakeSMTP("h", 1))
+    _FakeSMTP.instances.clear()
+    notifications.send_email("s", "m")
+    notifications.send_email("s", "m", recipients=["someone@example.com"])
+    texts = [_text_part(m) for inst in _FakeSMTP.instances for m in inst.sent]
+    assert "admin alert list" in texts[0] and "notification settings" in texts[1]
+
+
 # ---------------------------------------------------------------------------
 # Against a real SMTP conversation, not a fake object
 # ---------------------------------------------------------------------------
@@ -318,7 +393,8 @@ def test_a_real_smtp_conversation_delivers_the_message(monkeypatch):
     bodies = [p.get_payload(decode=True).decode() for p in parsed.walk()
               if p.get_content_type() in ("text/plain", "text/html")]
     assert any("Jellyfin is unreachable." in b for b in bodies)
-    assert any("<h2" in b for b in bodies)
+    assert any('<h1 class="em-title"' in b for b in bodies)
+    assert parsed["Date"] and parsed["Message-ID"].endswith("@example.com>")
 
 
 # ---------------------------------------------------------------------------

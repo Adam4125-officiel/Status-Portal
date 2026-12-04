@@ -269,7 +269,7 @@ EMAIL_STYLES = {
     "ul": "margin:0 0 12px;padding-left:22px;",
     "ol": "margin:0 0 12px;padding-left:22px;",
     "li": "margin:3px 0;",
-    "blockquote": "margin:0 0 14px;padding:2px 0 2px 12px;border-left:3px solid #d1d5db;color:#4b5563;",
+    "blockquote": "margin:0 0 14px;padding:2px 0 0 12px;border-left:3px solid #d1d5db;color:#4b5563;",
     "a": "color:#3f5fe0;text-decoration:underline;",
     "code": f"font-family:{_FONT_MONO};font-size:13px;background:#f1f3f7;padding:1px 5px;border-radius:4px;",
     "pre": (f"font-family:{_FONT_MONO};font-size:12.5px;line-height:1.5;background:#f6f7f9;"
@@ -284,10 +284,20 @@ EMAIL_STYLES = {
 
 
 def _style_tokens(tokens):
+    quote_depth = 0
     for token in tokens:
+        if token.type == "blockquote_open":
+            quote_depth += 1
+        elif token.type == "blockquote_close":
+            quote_depth -= 1
         if token.nesting in (0, 1) and token.tag in EMAIL_STYLES and token.type != "fence" \
                 and token.type != "code_block":
-            token.attrSet("style", EMAIL_STYLES[token.tag])
+            style = EMAIL_STYLES[token.tag]
+            if token.tag == "p" and quote_depth:
+                # Tighter inside a quote or alert box, whose own padding already
+                # spaces it: the usual 12px bottom margin left a gap under the text.
+                style = "margin:0 0 6px;"
+            token.attrSet("style", style)
         if token.children:
             _style_tokens(token.children)
 
@@ -352,7 +362,7 @@ def _render_email_alert_open(self, tokens, idx, options, env):
         return self.renderToken(tokens, idx, options, env)
     label, emoji = ALERTS[kind]
     border, bg, fg = EMAIL_ALERT_COLORS[kind]
-    return (f'<div class="md-alert md-alert--{kind}" style="margin:0 0 14px;padding:10px 14px;'
+    return (f'<div class="md-alert md-alert--{kind}" style="margin:0 0 14px;padding:10px 14px 6px;'
             f'border-left:4px solid {border};background:{bg};color:{fg};border-radius:6px;">'
             f'<p style="margin:0 0 4px;font-size:12.5px;font-weight:700;letter-spacing:.03em;'
             f'text-transform:uppercase;">{emoji} {label}</p>\n')
