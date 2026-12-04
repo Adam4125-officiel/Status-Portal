@@ -2714,3 +2714,26 @@ window"); incidents had not. They are now queued during the cycle
 (`_flush_incident_alerts()`): at most one "down" and one "recovered" alert per cycle,
 listing every service, with how long each recovery was down for. Verified with unit
 tests and on the scratch server only; not yet against real channels.
+
+### Retries that only covered half the check
+
+Reported as a feeling ("the retry after some time doesn't work properly"), and two real
+gaps were behind it:
+
+- **A service's retry settings only applied to its web check.** The linked integration
+  (the Jellyfin/*Arr API status) was fetched once per cycle with no retry. One timed-out
+  API call - Jellyfin busy with a library scan is enough - opened an auto-incident and
+  sent an alert via `_handle_integration_incident_lifecycle()`, or took the service
+  straight to `down` through `api_health_mode = "down"`, while the web check beside it
+  was retrying exactly as configured. `_fetch_integration_entry()` now retries an
+  unreachable answer with the linked service's own `retry_count` /
+  `retry_interval_seconds`.
+- **The per-user notification queue gave up after about eight minutes.** A failed row
+  was retried on every run of the 2-minute task and abandoned after 5 attempts, so any
+  SMTP or Discord outage longer than that silently lost what was queued during it. Now
+  each failure waits longer (`db.NOTIFICATION_RETRY_MINUTES`: 2, 4, 8, 15, 30, 60, 60)
+  for up to 8 attempts, about three hours in all.
+
+Not changed, and worth knowing: a service's retries all happen inside one cycle,
+seconds apart. A restart that takes longer than `retry_count × retry_interval_seconds`
+still opens an incident; that window is what the two fields are for.

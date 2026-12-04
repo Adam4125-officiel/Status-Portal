@@ -1453,6 +1453,43 @@ def test_integration_checks_run_in_parallel_in_real_time(isolated_db):
     assert all(e["status"]["reachable"] for e in health_module._integration_status_cache.values())
 
 
+def test_an_integration_check_uses_the_linked_services_retries(isolated_db, monkeypatch):
+    """Before 2.1.0 the service's retry settings only covered its web check: one failed
+    API call opened an incident regardless. Now an unreachable answer is retried like
+    the web check is, and a recovery within the retries is not an outage."""
+    import integrations as integrations_module
+    answers = iter([{"reachable": False, "error": "timeout"},
+                    {"reachable": True, "version": "1", "issues": []}])
+    calls = []
+
+    def fake_fetch(integ):
+        calls.append(integ["id"])
+        return next(answers)
+
+    monkeypatch.setattr(integrations_module, "fetch_integration_status", fake_fetch)
+    monkeypatch.setattr(health_module.time, "sleep", lambda s: None)
+    sid = db.create_service({"name": "Jellyfin", "url": "http://j.example",
+                             "retry_count": 2, "retry_interval_seconds": 1})
+    db.create_integration({"name": "Jellyfin", "kind": "arr", "base_url": "http://j.example",
+                            "api_key": "k", "enabled": 1, "service_id": sid, "auto_incident": 1})
+    health_module._refresh_integration_cache()
+    assert len(calls) == 2
+    assert all(e["status"]["reachable"] for e in health_module._integration_status_cache.values())
+
+
+def test_an_integration_without_retries_is_checked_once(isolated_db, monkeypatch):
+    import integrations as integrations_module
+    calls = []
+    monkeypatch.setattr(integrations_module, "fetch_integration_status",
+                        lambda integ: calls.append(1) or {"reachable": False, "error": "x"})
+    monkeypatch.setattr(health_module.time, "sleep", lambda s: None)
+    sid = db.create_service({"name": "Sonarr", "url": "http://s.example"})
+    db.create_integration({"name": "Sonarr", "kind": "arr", "base_url": "http://s.example",
+                            "api_key": "k", "enabled": 1, "service_id": sid})
+    health_module._refresh_integration_cache()
+    assert calls == [1]
+
+
 def test_integration_lifecycle_stays_level_triggered_with_real_fetches(isolated_db):
     """CLAUDE.md: touching the integration lifecycle's caller needs a real-timing test
     beside the mocked ones. Against a genuinely closed port: no incident on the first

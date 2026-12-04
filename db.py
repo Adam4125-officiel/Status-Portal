@@ -729,7 +729,8 @@ def init_db():
             attempts INTEGER NOT NULL DEFAULT 0,
             sent_at TEXT,
             last_error TEXT NOT NULL DEFAULT '',
-            tone TEXT NOT NULL DEFAULT ''
+            tone TEXT NOT NULL DEFAULT '',
+            next_attempt_at TEXT
         )
     """)
 
@@ -862,6 +863,8 @@ def init_db():
     # An announcement's type (info/success/warning/critical), so its email is coloured
     # like the banner. '' for everything else - the event alone decides those.
     _ensure_column(conn, "notification_queue", "tone", "TEXT NOT NULL DEFAULT ''")
+    # When a failed row may be tried again (NULL = now). See NOTIFICATION_RETRY_MINUTES.
+    _ensure_column(conn, "notification_queue", "next_attempt_at", "TEXT")
     conn.commit()
 
     # Write-ahead logging. SQLite's default rollback journal takes a database-wide
@@ -2976,7 +2979,13 @@ def seerr_contacts_synced_at():
 # writes a row here, and a scheduled task drains it. Same rule every other outbound
 # call in this app follows, and the reason a slow SMTP server can't make an admin's
 # "reply" button hang.
-MAX_NOTIFICATION_ATTEMPTS = 5
+MAX_NOTIFICATION_ATTEMPTS = 8
+# Minutes to wait after the Nth failure before the next try - about three hours in
+# all. Before 2.1.0 a failed row was retried on every run of the 2-minute task and
+# given up after 5, so an SMTP server or Discord outage of ten minutes silently lost
+# everything queued during it (docs/HISTORY.md -> "Retries that only covered half
+# the check").
+NOTIFICATION_RETRY_MINUTES = (2, 4, 8, 15, 30, 60, 60)
 
 
 def enqueue_notification(user_id, event, subject, body, tone=""):
@@ -3002,8 +3011,9 @@ def pending_notifications(limit=50):
     rows = conn.execute("""
         SELECT * FROM notification_queue
         WHERE sent_at IS NULL AND attempts < ?
+          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
         ORDER BY created_at LIMIT ?
-    """, (MAX_NOTIFICATION_ATTEMPTS, limit)).fetchall()
+    """, (MAX_NOTIFICATION_ATTEMPTS, now_iso(), limit)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -3018,8 +3028,13 @@ def mark_notification_sent(notification_id):
 
 def mark_notification_failed(notification_id, error):
     conn = get_db()
-    conn.execute("UPDATE notification_queue SET attempts=attempts+1, last_error=? WHERE id=?",
-                  (str(error)[:300], notification_id))
+    row = conn.execute("SELECT attempts FROM notification_queue WHERE id=?",
+                       (notification_id,)).fetchone()
+    attempts = (row["attempts"] if row else 0) + 1
+    wait = NOTIFICATION_RETRY_MINUTES[min(attempts, len(NOTIFICATION_RETRY_MINUTES)) - 1]
+    next_attempt = (datetime.now(timezone.utc) + timedelta(minutes=wait)).isoformat()
+    conn.execute("UPDATE notification_queue SET attempts=?, last_error=?, next_attempt_at=? "
+                 "WHERE id=?", (attempts, str(error)[:300], next_attempt, notification_id))
     conn.commit()
     conn.close()
 

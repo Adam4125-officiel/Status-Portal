@@ -58,14 +58,38 @@ _pending_alerts = []
 _pending_alerts_lock = threading.Lock()
 
 
-def _fetch_integration_entry(integ):
-    """One integration's cache entry, stamped when its own answer arrived. Never raises
-    - a failure is an unreachable status, exactly as it always was."""
+def _fetch_integration_status_once(integ):
     try:
-        status = integrations.fetch_integration_status(integ)
+        return integrations.fetch_integration_status(integ)
     except Exception as e:
-        status = {"reachable": False, "version": None, "issues": [], "error": str(e)}
+        return {"reachable": False, "version": None, "issues": [], "error": str(e)}
+
+
+def _fetch_integration_entry(integ, retry=(0, 0)):
+    """One integration's cache entry, stamped when its own answer arrived. Never raises
+    - a failure is an unreachable status, exactly as it always was.
+
+    `retry` is (attempts, seconds between) - the linked service's own retry settings.
+    An unreachable answer is retried the same way the service's web check is
+    (_check_service_status). Before 2.1.0 it wasn't: one timed-out API call (Jellyfin
+    busy with a library scan, say) opened an incident and sent an alert through
+    _handle_integration_incident_lifecycle, or took the service down via
+    api_health_mode "down", while the web check right next to it was patiently
+    retrying (docs/HISTORY.md -> "Retries that only covered half the check")."""
+    status = _fetch_integration_status_once(integ)
+    retries_left, interval = retry
+    while not status.get("reachable") and retries_left > 0:
+        time.sleep(interval)
+        status = _fetch_integration_status_once(integ)
+        retries_left -= 1
     return {"status": status, "checked_at": db.now_iso()}
+
+
+def _integration_retry(integ, services_by_id):
+    service = services_by_id.get(integ.get("service_id"))
+    if not service:
+        return (0, 0)
+    return (service.get("retry_count") or 0, service.get("retry_interval_seconds") or 0)
 
 
 def _refresh_integration_cache():
@@ -76,8 +100,11 @@ def _refresh_integration_cache():
     # few of those pushed the cycle well past CHECK_INTERVAL_SECONDS. Everything that
     # acts on the answers - the cache write and the incident lifecycle - stays
     # sequential, in list order, below: only the waiting is parallel, not a decision.
+    services_by_id = {svc["id"]: svc for svc in db.list_services()} if enabled else {}
     with ThreadPoolExecutor(max_workers=config.HEALTH_CHECK_WORKERS) as pool:
-        entries = list(pool.map(_fetch_integration_entry, enabled))
+        entries = list(pool.map(
+            lambda integ: _fetch_integration_entry(integ, _integration_retry(integ, services_by_id)),
+            enabled))
     for integ, entry in zip(enabled, entries):
         previous = _integration_status_cache.get(integ["id"])
         status = entry["status"]

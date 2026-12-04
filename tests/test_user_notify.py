@@ -390,9 +390,41 @@ def test_a_failed_send_is_retried_then_given_up_on(enabled, monkeypatch):
     monkeypatch.setattr(notifications, "send_email", lambda s, b, recipients=None, **kw: False)
     user_notify.notify_user("u1", "report_reply", "Subject", "Body")
     for _ in range(db.MAX_NOTIFICATION_ATTEMPTS):
+        _make_retries_due()
         user_notify.run_delivery_task()
     summary = db.notification_queue_summary()
     assert summary["failed"] == 1 and summary["pending"] == 0
+
+
+def _make_retries_due():
+    """Skip the backoff wait, as if its time had passed."""
+    conn = db.get_db()
+    conn.execute("UPDATE notification_queue SET next_attempt_at=NULL")
+    conn.commit()
+    conn.close()
+
+
+def test_a_failed_send_waits_before_it_is_retried(enabled, monkeypatch):
+    """Retrying on every 2-minute run gave up after ~8 minutes, so a short SMTP or
+    Discord outage lost everything queued during it. Each failure now waits longer."""
+    db.set_user_preferences("u1", notify_email="me@example.invalid")
+    attempts = []
+    monkeypatch.setattr(notifications, "send_email",
+                        lambda s, b, recipients=None, **kw: attempts.append(1) and False)
+    user_notify.notify_user("u1", "report_reply", "Subject", "Body")
+    user_notify.run_delivery_task()
+    user_notify.run_delivery_task()  # too soon: not tried again
+    assert len(attempts) == 1
+    row = db.get_db().execute("SELECT * FROM notification_queue").fetchone()
+    assert row["attempts"] == 1 and row["next_attempt_at"] > db.now_iso()
+    _make_retries_due()
+    user_notify.run_delivery_task()
+    assert len(attempts) == 2
+
+
+def test_the_retry_schedule_spans_hours_not_minutes():
+    assert len(db.NOTIFICATION_RETRY_MINUTES) == db.MAX_NOTIFICATION_ATTEMPTS - 1
+    assert sum(db.NOTIFICATION_RETRY_MINUTES) >= 120
 
 
 def test_partial_delivery_counts_as_sent(enabled, monkeypatch):

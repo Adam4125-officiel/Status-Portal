@@ -108,6 +108,11 @@
   that can never succeed must not sit in the queue burning attempts.
 - **Partial delivery counts as sent.** Retrying would re-deliver to the channel that
   already worked.
+- **A failed per-user notification backs off** (`next_attempt_at`,
+  `db.NOTIFICATION_RETRY_MINUTES`, up to `MAX_NOTIFICATION_ATTEMPTS` = 8, ~3 h). Don't go
+  back to retrying on every run: that gave up within ~8 minutes and lost everything
+  queued during a short SMTP/Discord outage (`docs/HISTORY.md` -> "Retries that only
+  covered half the check").
 - **`prune_notification_queue()` removes given-up rows too**, after the same 30 days
   as delivered ones, aged by `created_at` since they have no `sent_at`. Before 1.9.1
   a row that hit `MAX_NOTIFICATION_ATTEMPTS` stayed forever. A row still being retried
