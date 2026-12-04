@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {% block title %}{{ 'Edit' if incident else 'New' }} incident — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -27,6 +28,7 @@
   <div class="field">
     <label for="description">Description</label>
     <textarea id="description" name="description">{{ incident.description if incident else '' }}</textarea>
+    {{ md_tools('description', 'incident', ('page',)) }}
   </div>
   <div class="field">
     <label for="status">Status</label>
@@ -53,6 +55,7 @@
   <div class="field">
     <label for="message">Post an update</label>
     <textarea id="message" name="message" placeholder="What's the latest on this?" required></textarea>
+    {{ md_tools('message', 'incident_update', ('page', 'email', 'discord'), title=incident.title, status_from='#update_status') }}
   </div>
   <div class="field">
     <label for="update_status">New status</label>

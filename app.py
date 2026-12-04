@@ -783,6 +783,11 @@ MIN_ADMIN_PASSWORD_LENGTH = 12
 # For the forms' minlength and hint, so the number lives in one place.
 app.jinja_env.globals["min_admin_password_length"] = MIN_ADMIN_PASSWORD_LENGTH
 
+# The wiki page every Markdown message box links to ("Formatting help"). One place, so a
+# renamed page is one edit; templates/_md_tools.html draws the link.
+FORMATTING_HELP_URL = "https://github.com/Adam4125-officiel/Status-Portal/wiki/Writing-messages"
+app.jinja_env.globals["formatting_help_url"] = FORMATTING_HELP_URL
+
 
 def is_first_run():
     return db.get_setting("admin_password_hash") is None
@@ -2210,6 +2215,7 @@ import routes.account
 import routes.admin_content
 import routes.admin_home
 import routes.admin_integrations
+import routes.admin_preview
 import routes.admin_settings
 import routes.admin_system
 import routes.admin_users

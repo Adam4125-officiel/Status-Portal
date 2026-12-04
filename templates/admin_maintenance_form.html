@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {% block title %}{{ 'Edit' if window else 'Schedule' }} maintenance — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -31,6 +32,7 @@
   <div class="field">
     <label for="description">Description (optional)</label>
     <textarea id="description" name="description" placeholder="What's happening and why">{{ window.description if window else '' }}</textarea>
+    {{ md_tools('description', 'maintenance', ('page',)) }}
   </div>
   <div class="field">
     <label for="starts_at">Starts at (UTC)</label>

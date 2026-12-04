@@ -40,3 +40,12 @@
   outside the site (emails, Discord, RSS). Nothing fetches from it, and it must never
   become a reason to — the portal is often behind Cloudflare Access. Blank is a
   legitimate value: every consumer degrades to "no button / no link".
+- **Every Markdown message box gets `md_tools()` (`templates/_md_tools.html`)**: the
+  "Formatting help" link (`formatting_help_url`, one global in `app.py`) and the preview
+  buttons. A new box whose text is rendered with Markdown gets it too —
+  `tests/test_preview.py` lists the pages. Previews (`routes/admin_preview.py`) **must call
+  the real send path's functions** (`notifications.build_email`, `discord_embed`,
+  `discord_bot.announcement_embed`, `build_status_data`), never a parallel renderer, so a
+  preview can't drift from what goes out. Email previews go in `<iframe sandbox srcdoc>`.
+- **In a report thread, only the admin's messages are Markdown.** What a visitor typed
+  stays literal text — it is their words, shown exactly as written.

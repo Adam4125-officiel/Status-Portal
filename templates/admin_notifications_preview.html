@@ -1,0 +1,41 @@
+{% extends "admin_base.html" %}
+{% block title %}Preview notifications — Admin{% endblock %}
+{% block admin_content %}
+<div class="admin-header">
+  <h1>Preview: emails and Discord</h1>
+  <a href="{{ url_for('admin_notifications') }}" class="btn secondary">← Channels</a>
+</div>
+<p style="color: var(--text-dim); font-size: 13px; margin-top: -10px; margin-bottom: 20px;">
+  What the portal sends, built by the same code as the real thing — sample text, your
+  site name and your settings. Nothing is sent from this page.
+  {% if not public_url %}
+  <br><strong>No public address is set</strong>, so buttons and links back to the portal are
+  left out. Add it under <a href="{{ url_for('admin_settings') }}#public-page">Settings → Public page</a>.
+  {% endif %}
+</p>
+
+<h2 class="settings-section-title">Discord</h2>
+<div class="preview-grid">
+  <div class="preview-card">
+    <div class="preview-card__label">/status — live, with your current services and what's switched on under Discord bot</div>
+    {% with embeds=status_embeds, buttons=status_buttons, author="Status Portal bot", plain_html="" %}{% include "_discord_preview.html" %}{% endwith %}
+  </div>
+  <div class="preview-card">
+    <div class="preview-card__label">Admin alert (webhook)</div>
+    {% with embeds=[webhook_embed], buttons=[], author="Admin alerts webhook", plain_html="" %}{% include "_discord_preview.html" %}{% endwith %}
+    <div class="preview-card__label" style="margin-top: 18px;">Announcement post</div>
+    {% with embeds=[announcement_embed], buttons=(["Open on the status page"] if public_url else []), author="Status Portal bot", plain_html="" %}{% include "_discord_preview.html" %}{% endwith %}
+  </div>
+</div>
+<p class="field-hint">Approximate: Discord draws these itself, and shows times in each reader's own time zone.</p>
+
+<h2 class="settings-section-title">Emails</h2>
+<div class="preview-grid">
+  {% for e in emails %}
+  <div class="preview-card">
+    <div class="preview-card__label">{{ e.label }}</div>
+    <iframe class="md-tools__email" sandbox="" title="{{ e.label }}" srcdoc="{{ e.html }}"></iframe>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

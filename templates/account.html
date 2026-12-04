@@ -1,4 +1,5 @@
 {% extends "public_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {# A form or a result the visitor is working in: never reload it under them. #}
 {% set auto_refresh = false %}
 {% set has_post_form = true %}
@@ -77,7 +78,9 @@
             {{ 'You' if m.author == 'user' else 'The admin' }}
             · <span class="local-time" data-utc="{{ m.created_at }}">{{ m.created_at[:16].replace('T', ' ') }} UTC</span>
           </div>
-          <div class="account-reply__body">{{ m.body }}</div>
+          {# The admin's side is Markdown (with a preview on /admin/reports); what the
+             visitor typed stays literal text, exactly as they wrote it. #}
+          <div class="account-reply__body">{% if m.author == 'admin' %}{{ m.body|richtext }}{% else %}{{ m.body }}{% endif %}</div>
         </div>
       {% else %}
         <div class="account-note account-note--quiet">No reply yet.</div>
@@ -265,6 +268,7 @@
       <div class="field">
         <label for="message-body">Message</label>
         <textarea id="message-body" name="body" rows="3" required></textarea>
+        {{ md_tools('message-body', 'direct', ('email', 'discord')) }}
       </div>
       <div class="field">
         <label>Send by</label>
@@ -387,4 +391,5 @@
 {% block page_scripts %}
 <script src="{{ asset_url('js/confirm.js') }}"></script>
 <script src="{{ asset_url('js/account.js') }}"></script>
+{% if admin_viewing %}<script src="{{ asset_url('js/admin_md_tools.js') }}"></script>{% endif %}
 {% endblock %}

@@ -78,6 +78,7 @@ PAGES = [
     ("admin_resources.html", "admin_resources", "Resources & VMs"),
     ("admin_tasks.html", "admin_tasks", "Scheduled tasks"),
     ("admin_notifications.html", "admin_notifications", "Notification channels"),
+    ("admin_notifications_preview.html", "admin_notifications_preview", "Notification channels · Preview"),
     ("admin_discord_bot.html", "admin_discord_bot", "Discord bot"),
     ("admin_discord_bot_guilds.html", "admin_discord_bot_guilds", "Discord servers"),
     ("admin_user_notifications.html", "admin_user_notifications", "Per-user notifications"),
