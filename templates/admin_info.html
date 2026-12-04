@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {% block title %}Info page — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -12,7 +13,7 @@
   <div class="field">
     <label for="content">Content</label>
     <textarea id="content" name="content" style="min-height: 260px;">{{ content }}</textarea>
-    <div class="field-hint">**text** for bold, http(s) links become clickable automatically, line break = new line.</div>
+    {{ md_tools('content', 'info', ('page',)) }}
   </div>
   <div class="form-actions">
     <button type="submit" class="btn">Save</button>

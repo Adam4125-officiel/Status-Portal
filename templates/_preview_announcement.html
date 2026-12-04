@@ -1,0 +1,8 @@
+{# The public announcement card, for the editor's "Preview: Page". Same markup as
+   sections/announcements.html, minus the timestamps it can't know yet. #}
+<div class="announcement {{ tone }}">
+  <div class="announcement__head">
+    <div class="announcement__title">{{ title or 'Untitled announcement' }}</div>
+  </div>
+  <div class="announcement__body">{{ body_html|safe }}</div>
+</div>

@@ -19,6 +19,16 @@
     <div class="field-hint">Shown in the topbar and page title on the public portal.</div>
   </div>
   <div class="field">
+    <label for="public_url">Public address of this portal</label>
+    <input type="text" id="public_url" name="public_url" value="{{ public_url }}"
+           placeholder="https://status.example.com" autocomplete="off" spellcheck="false">
+    <div class="field-hint">
+      The address people open the portal at. Emails and Discord posts use it for their
+      buttons and links back here ("Open the status page", "Read the reply"). Leave it
+      blank and they are sent without links. Nothing is ever fetched from it.
+    </div>
+  </div>
+  <div class="field">
     <label class="field-check"><input type="checkbox" name="show_public_version" {{ 'checked' if show_public_version }}> Show version and project link in the public footer</label>
     <div class="field-hint">Untick to keep the exact version out of public view. It always stays on the About page.</div>
   </div>

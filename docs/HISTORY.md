@@ -2699,3 +2699,62 @@ Seerr request, and reported that everything works. 2.0.1 is rc.2 with only `VERS
 this note changed. Which of the optional checks (the per-client lockout from a phone on
 mobile data, an unlinked Seerr user, an incident round trip) were run was not reported.
 
+
+## 2.1.0 notifications and Markdown (2026-12-04)
+
+### One alert per service when the whole server went down
+
+Every auto-incident sent its own alert from the check worker that noticed it, so a
+crash of the host (the owner's BSOD on SERV-1 was the real-world case) produced one
+email, one Discord post and one ntfy push *per service*, all within the same few
+seconds - a dozen of each for one event. The maintenance path had already been grouped
+per window for the same reason ("One notification per service instead of one per
+window"); incidents had not. They are now queued during the cycle
+(`health._queue_incident_alert()`) and sent at the end of it
+(`_flush_incident_alerts()`): at most one "down" and one "recovered" alert per cycle,
+listing every service, with how long each recovery was down for. Verified with unit
+tests and on the scratch server only; not yet against real channels.
+
+### Retries that only covered half the check
+
+Reported as a feeling ("the retry after some time doesn't work properly"), and two real
+gaps were behind it:
+
+- **A service's retry settings only applied to its web check.** The linked integration
+  (the Jellyfin/*Arr API status) was fetched once per cycle with no retry. One timed-out
+  API call - Jellyfin busy with a library scan is enough - opened an auto-incident and
+  sent an alert via `_handle_integration_incident_lifecycle()`, or took the service
+  straight to `down` through `api_health_mode = "down"`, while the web check beside it
+  was retrying exactly as configured. `_fetch_integration_entry()` now retries an
+  unreachable answer with the linked service's own `retry_count` /
+  `retry_interval_seconds`.
+- **The per-user notification queue gave up after about eight minutes.** A failed row
+  was retried on every run of the 2-minute task and abandoned after 5 attempts, so any
+  SMTP or Discord outage longer than that silently lost what was queued during it. Now
+  each failure waits longer (`db.NOTIFICATION_RETRY_MINUTES`: 2, 4, 8, 15, 30, 60, 60)
+  for up to 8 attempts, about three hours in all.
+
+Not changed, and worth knowing: a service's retries all happen inside one cycle,
+seconds apart. A restart that takes longer than `retry_count × retry_interval_seconds`
+still opens an incident; that window is what the two fields are for.
+
+### What 2.1.0-rc.1 was verified against (2026-12-04)
+
+Here, in the Linux sandbox: the full test suite; the real server on a scratch database
+driven in Chromium (public page with Markdown and alerts in both themes, the editor's
+three previews, the notifications preview page, no console errors); real emails built
+by `build_email()` rendered in Chromium in light and dark colour schemes. **Not**
+verified: how those emails look in real Gmail/Outlook (no SMTP here), a real Discord
+post or `/status` message (no gateway; the mobile two-column layout in particular is an
+assumption about Discord's client), and a real ntfy push (the `Priority`/`Tags`/`Click`
+headers follow ntfy's documentation).
+
+### 2.1.0-rc.1 on the real install, then 2.1.0 (2026-12-04)
+
+The owner installed rc.1 on the real Windows server and went through the test list:
+the email previews page, a test notification read in Gmail on phone and PC, `/status`
+on the Discord mobile app (including the two-column services layout, the part trusted
+least beforehand), and an announcement with `> [!WARNING]` previewed and sent by email
+and Discord. Everything worked first time, and rc.1 was promoted to 2.1.0 the same day.
+Still unexercised for real: the alert grouping during an actual multi-service outage,
+and the notification-queue backoff during a real SMTP/Discord outage.

@@ -251,12 +251,12 @@ def _announcement_channel_context():
             "email_notify_enabled": user_notify.is_enabled()}
 
 
-def _send_announcement_discord(send_id, channel_id, text):
+def _send_announcement_discord(send_id, channel_id, text, embed=None, links=None):
     """Runs on its own one-shot thread, the same shape _restart_process() uses for a
     delayed one-off action - the caller returns immediately, and this records the
     real outcome once Discord actually answers (or times out) rather than making the
     admin's page load wait on a network round trip they didn't ask to watch."""
-    ok, detail = discord_bot.send_channel_message(channel_id, text)
+    ok, detail = discord_bot.send_channel_message(channel_id, text, embed=embed, links=links)
     db.set_announcement_send_detail(send_id, "Posted." if ok else f"Failed: {detail}")
 
 
@@ -276,7 +276,9 @@ def _dispatch_announcement_send(aid, title, message, channels):
         if not user_notify.is_enabled():
             notes.append("email: per-user notifications are switched off — see Notifications.")
         else:
-            recipient_count = user_notify.notify_service_subscribers("announcement", title, message)
+            announcement = db.get_announcement(aid) or {}
+            recipient_count = user_notify.notify_service_subscribers(
+                "announcement", title, message, tone=announcement.get("type", ""))
             notes.append(f"email: queued for {recipient_count} recipient(s).")
 
     send_id = db.record_announcement_send(aid, title, ",".join(channels), recipient_count)
@@ -287,9 +289,13 @@ def _dispatch_announcement_send(aid, title, message, channels):
             notes.append("discord: no announcement channel configured — see Discord bot → Discord servers.")
             db.set_announcement_send_detail(send_id, "No announcement channel configured.")
         else:
-            text = f"**{title}**\n{message}"
+            announcement = db.get_announcement(aid) or {}
+            base_url = db.public_url()
+            embed = discord_bot.announcement_embed(title, message, announcement.get("type"),
+                                                   base_url=base_url)
+            links = [("Open on the status page", f"{base_url}/")] if base_url else None
             threading.Thread(target=_send_announcement_discord,
-                             args=(send_id, channel_id, text), daemon=True).start()
+                             args=(send_id, channel_id, "", embed, links), daemon=True).start()
             notes.append("discord: posting now — check the send history below shortly.")
     return notes
 
@@ -407,7 +413,8 @@ def admin_incident_new():
         db.create_incident(request.form, service_ids)
         names = [db.get_service(sid)["name"] for sid in service_ids if db.get_service(sid)]
         prefix = f"{', '.join(names)}: " if names else ""
-        notifications.notify_async("Incident opened", f"{prefix}{request.form.get('title', '')}")
+        notifications.notify_async("Incident opened", f"{prefix}{request.form.get('title', '')}",
+                                   kind="incident")
         flash("Incident recorded.", "success")
         return redirect(url_for("admin_incidents"))
     return render_template("admin_incident_form.html", incident=None, services=services, active="incidents")
@@ -456,7 +463,8 @@ def admin_incident_add_update(iid):
             "description": incident["description"],
             "status": status,
         })
-        notifications.notify_async(f"Incident update — {status}", f"{incident['title']}: {message}")
+        notifications.notify_async(f"Incident update — {status}", f"{incident['title']}: {message}",
+                                   kind="recovered" if status == "resolved" else "incident_update")
         flash("Update posted.", "success")
     return redirect(url_for("admin_incident_edit", iid=iid))
 

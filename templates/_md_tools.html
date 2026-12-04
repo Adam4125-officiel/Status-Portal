@@ -1,0 +1,34 @@
+{# The row under every box whose text is rendered as Markdown: a link to the writing
+   guide, a one-line reminder, and preview buttons. static/js/admin_md_tools.js does the
+   previews; routes/admin_preview.py answers them with the real renderers.
+
+   target: the textarea's id. context: what the text becomes (see routes/admin_preview.py
+   CONTEXTS). previews: which of page/email/discord to offer. title_from / tone_from /
+   status_from: selectors of the fields whose current value the preview needs. #}
+{% macro md_tools(target, context, previews=(), title_from='', tone_from='', status_from='', title='') %}
+<div class="md-tools" data-md-target="{{ target }}" data-md-context="{{ context }}"
+     data-md-url="{{ url_for('admin_preview') }}"
+     {% if title_from %}data-md-title-from="{{ title_from }}"{% endif %}
+     {% if title %}data-md-title="{{ title }}"{% endif %}
+     {% if tone_from %}data-md-tone-from="{{ tone_from }}"{% endif %}
+     {% if status_from %}data-md-status-from="{{ status_from }}"{% endif %}>
+  <div class="md-tools__bar">
+    <a href="{{ formatting_help_url }}" target="_blank" rel="noopener noreferrer">Formatting help ↗</a>
+    <span class="md-tools__hint">Markdown: <code>**bold**</code> <code>*italic*</code> <code>- list</code>
+      <code>[link](https://…)</code> <code>&gt; [!WARNING]</code></span>
+    {% if previews %}
+    <span class="md-tools__previews">Preview:
+      {% for p in previews %}<button type="button" class="btn secondary md-tools__btn" data-md-preview="{{ p }}">{{ {'page': 'Page', 'email': 'Email', 'discord': 'Discord'}[p] }}</button>{% endfor %}
+    </span>
+    {% endif %}
+  </div>
+  <div class="md-tools__panel" hidden data-holds-refresh>
+    <div class="md-tools__panel-head">
+      <span class="md-tools__panel-title"></span>
+      <button type="button" class="btn secondary md-tools__btn" data-md-close>Close</button>
+    </div>
+    <div class="md-tools__note" hidden></div>
+    <div class="md-tools__out"></div>
+  </div>
+</div>
+{% endmacro %}

@@ -6,12 +6,35 @@
   (`docs/HISTORY.md` → "The prefix-command → slash-command rewrite"). Setup needs
   nothing toggled in the Developer Portal beyond inviting the bot.
 - **`build_status_data(include)` must stay a pure function with zero `discord.py`
-  import** — it returns a plain dict of sections. `build_embed(discord_module, data)`
-  is the *only* function that touches `discord.Embed`/`discord.Color`, and it takes
+  import** — it returns a plain dict (headline, summary, `sections` as
+  `(heading, lines, inline)`, `resources`, `links`). `build_embeds()` / `build_view()`
+  are the *only* functions that touch `discord.Embed`/`discord.ui`, and they take
   the already-imported module as a parameter rather than importing it itself. This is
   what keeps the module both unit-testable without the optional dependency installed
   and safely importable from `app.py` even when it isn't. Don't collapse these back
   into one discord.py-dependent function.
+- **The 2.1.0 `/status` layout is a requested design — keep its decisions** (mockups
+  were approved against the owner's real phone screenshot):
+  - read on a phone first: services in two inline columns, disk lines short enough not
+    to wrap (I/O rates dropped on purpose — almost always 0.0), temperatures only when
+    hot, a `⚠` at the *end* of a line so it can't break the code block's alignment;
+  - problems on top ("Needs attention"), and **every healthy service still listed**
+    when something is down — asked for explicitly, don't collapse it to a count;
+  - services with `ignore_in_overall_status` go in their own **"Not counted"** group,
+    so the headline ("✅ All services up") never sits above a red dot. The exclusion
+    itself is unchanged and correct;
+  - times are Discord timestamps (`<t:…:R>`), rendered in each reader's own zone and
+    language; the description's "updated <t:…:R>" counts up live, so a dead bot shows;
+  - two embeds: status (coloured) and resources (grey); **link buttons only** (status
+    page, report) and only with a public address. A Refresh button was considered and
+    dropped: the tracked message already refreshes itself;
+  - a `discord.ui.View` needs a running event loop — build it inside the bot's loop
+    (`build_view()` in a coroutine, `send_channel_message()`'s `_deliver`), never on
+    another thread.
+- **Admin webhook alerts are embeds too** (`notifications.discord_embed()`): coloured by
+  `message_style.KINDS`, facts as inline fields, the action as the title link —
+  webhooks can't carry buttons. Announcements post as an embed coloured by their type
+  (`announcement_embed()`), with a link button when the public address is set.
 - Command registration happens in `StatusBot._register_command()` (called from
   `__init__`); syncing happens in `setup_hook()` — order matters, commands must exist
   in the local tree before `tree.sync()` runs. Guild-scoped sync (near-instant) if

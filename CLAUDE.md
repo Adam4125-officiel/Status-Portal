@@ -52,6 +52,11 @@ code, don't loosen the test. If you genuinely need an exception, add it explicit
 before calling anything done, and say plainly what you did and didn't verify. Most
 bugs in `docs/HISTORY.md` passed their unit tests.
 
+**User-facing docs live in the GitHub wiki** (`Status-Portal.wiki.git`, pages such as
+*Writing messages*, *Configuration Reference*, *Security Notes*). A change a user would
+notice — a new setting, env var, syntax, page — updates the wiki in the same batch; the
+admin panel links to *Writing messages* (`FORMATTING_HELP_URL` in `app.py`).
+
 **Two companion files:**
 
 - `ROADMAP.md` — open feature ideas, plus symptoms whose cause is still unknown.
@@ -101,6 +106,7 @@ have bitten someone on exactly that change.
 | Anything that shells out to the OS | *`docs/claude/conventions.md`: Conventions* → never live-invoke `control_host()`; `_restart_process()` has its own, narrower rule |
 | Anything that ends in a restart | *`docs/claude/testing-and-workflow.md`: Testing/verification habits* → mocks can't tell you the process came back; exercise it live once |
 | The database restore | *`docs/claude/restore-and-restart.md`: Restoring the database* → the order is the safety machinery |
+| Anything that renders admin-written text (announcements, incidents, release notes, emails, Discord posts) | *`docs/claude/markdown.md`: Markdown* → one parser, four outputs; never raw HTML, never `<img>` |
 | A public-page section | *`docs/claude/public-pages.md`: Public page layout* → add the key to `PUBLIC_SECTIONS` |
 | A kiosk view, or anything under `/kiosk` | *`docs/claude/public-pages.md`: Kiosk mode* → the two-level gate, and why it polls instead of reloading |
 | An announcement, or its window | *`docs/claude/announcements.md`: Announcements and their display window* → read-time filtering, and all five public consumers |
@@ -141,7 +147,9 @@ Three things that are true no matter what you're touching:
 A personal Flask/SQLite status portal for a home server (Jellyfin, *Arr stack,
 Jellyseerr, SMB...), meant to run via plain Python (`python serve_waitress.py` in
 production), not Docker-first (Docker support exists as a secondary option). Single
-admin, no user accounts. The user manages everything from `/admin` — they're
+admin; visitors can optionally sign in with their Jellyfin account (a separate identity,
+see `docs/claude/auth-and-accounts.md`), but there are no portal-managed user accounts.
+The user manages everything from `/admin` — they're
 Python-comfortable but explicitly don't want to need Flask knowledge, so anything
 routine (toggles, text, intervals that make sense to change often) belongs in the
 DB-backed Settings pages, not a code edit.
@@ -185,6 +193,7 @@ DB-backed Settings pages, not a code edit.
 | Requesting through Seerr (`integrations.request_via_seerr()`) — read before touching it | `docs/claude/search-and-requests.md` |
 | Talking to Jellyfin (`jellyfin_auth.auth_headers()`) — the 12.0 auth migration | `docs/claude/search-and-requests.md` |
 | Cross-repo: gamesportal integration (`integrations.py`, `version_checks.py`, `user_notify.py`, `routes/` — added 2026-09-12) | `docs/claude/gamesportal.md` |
+| Markdown everywhere an admin writes (`markdown_render.py`) — added in 2.1.0 | `docs/claude/markdown.md` |
 | Display device API (`device_api.py`, `GET /api/device/summary`) — added 2026-10-06, v1.10.0; extended in v1.11.0, v1.11.1 and v1.12.0 | `docs/claude/device-api.md` |
 | Keeping rules enforceable (`tests/test_conventions.py`) | `docs/claude/testing-and-workflow.md` |
 | Testing/verification habits (established over many sessions — keep following them) | `docs/claude/testing-and-workflow.md` |

@@ -1,0 +1,34 @@
+{# An approximation of how Discord shows a message: same colours, same embed layout.
+   Every *_html value here comes from markdown_render (escaped, no raw HTML). #}
+<div class="discord-preview">
+  <div class="discord-preview__msg">
+    <div class="discord-preview__avatar" aria-hidden="true">SP</div>
+    <div class="discord-preview__content">
+      <div class="discord-preview__author">{{ author }} <span class="discord-preview__app">APP</span></div>
+      {% if plain_html %}<div class="discord-preview__text">{{ plain_html|safe }}</div>{% endif %}
+      {% for e in embeds %}
+      <div class="discord-embed" style="border-left-color: {{ e.color }};">
+        {% if e.title %}<div class="discord-embed__title">{% if e.url %}<span class="discord-embed__link">{{ e.title }}</span>{% else %}{{ e.title }}{% endif %}</div>{% endif %}
+        {% if e.description_html %}<div class="discord-embed__desc">{{ e.description_html|safe }}</div>{% endif %}
+        {% if e.code_html %}<pre class="discord-embed__code">{{ e.code_html|safe }}</pre>{% endif %}
+        {% if e.fields %}
+        <div class="discord-embed__fields">
+          {% for f in e.fields %}
+          <div class="discord-embed__field {{ 'discord-embed__field--inline' if f.inline }}">
+            <div class="discord-embed__fname">{{ f.name }}</div>
+            <div class="discord-embed__fvalue">{{ f.value_html|safe }}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if e.footer %}<div class="discord-embed__footer">{{ e.footer }}</div>{% endif %}
+      </div>
+      {% endfor %}
+      {% if buttons %}
+      <div class="discord-preview__buttons">
+        {% for b in buttons %}<span class="discord-preview__button">{{ b[0] if b is not string else b }} ↗</span>{% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>

@@ -1,4 +1,5 @@
 import config
+import db
 import notifications
 
 
@@ -32,8 +33,9 @@ def test_notify_sends_discord_payload(monkeypatch):
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert args[0] == "https://discord.example/webhook"
-    assert "Incident opened" in kwargs["json"]["content"]
-    assert "Jellyfin is unreachable." in kwargs["json"]["content"]
+    embed = kwargs["json"]["embeds"][0]
+    assert "Incident opened" in embed["title"]
+    assert "Jellyfin is unreachable." in embed["description"]
 
 
 def test_notify_sends_ntfy_payload(monkeypatch):
@@ -46,8 +48,31 @@ def test_notify_sends_ntfy_payload(monkeypatch):
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert args[0] == "https://ntfy.sh/my-topic"
-    assert b"Incident resolved" in kwargs["data"]
+    assert kwargs["headers"]["Title"] == "Incident resolved"
     assert b"Jellyfin has recovered." in kwargs["data"]
+
+
+def test_ntfy_priority_and_tags_follow_the_kind(isolated_db):
+    down, _ = notifications.ntfy_request("Jellyfin is down", "x", kind="down")
+    up, _ = notifications.ntfy_request("Jellyfin has recovered", "x", kind="recovered")
+    assert int(down["Priority"]) > int(up["Priority"])
+    assert down["Tags"] == "rotating_light"
+
+
+def test_ntfy_keeps_a_non_ascii_title_in_the_body(isolated_db):
+    """ntfy wants RFC 2047 for non-ASCII headers; a raw one raises before sending."""
+    headers, body = notifications.ntfy_request("Médiathèque 🎬 is down", "**gone**")
+    assert "Title" not in headers
+    assert body.splitlines()[0] == "Médiathèque 🎬 is down" and "**" not in body
+
+
+def test_ntfy_click_opens_the_portal_when_its_address_is_known(isolated_db):
+    headers, _ = notifications.ntfy_request("t", "m", action=("Open", "/"))
+    assert "Click" not in headers
+    db.set_setting("public_url", "https://status.example")
+    headers, body = notifications.ntfy_request("t", "m", action=("Open", "/"),
+                                               facts=[("Service", "Jellyfin")])
+    assert headers["Click"] == "https://status.example/" and "Service: Jellyfin" in body
 
 
 def test_notify_swallows_exceptions(monkeypatch):
@@ -245,6 +270,80 @@ def test_the_html_body_escapes_its_inputs(monkeypatch):
     assert "&lt;script&gt;" in body
 
 
+def _html_part(message):
+    return [p for p in message.walk() if p.get_content_type() == "text/html"][0].get_content()
+
+
+def _text_part(message):
+    return [p for p in message.walk() if p.get_content_type() == "text/plain"][0].get_content()
+
+
+def test_the_email_has_date_and_a_message_id_from_the_senders_domain(monkeypatch):
+    """Nothing else adds them - smtplib sends exactly the headers it's given - and
+    their absence counts against the message with spam filters."""
+    _configure_email(monkeypatch, SMTP_FROM="Status <alerts@status.example>")
+    message = notifications.build_email("s", "m", ["a@example.com"])
+    assert message["Date"]
+    assert message["Message-ID"].startswith("<") and message["Message-ID"].endswith("@status.example>")
+
+
+def test_the_body_is_markdown_in_both_parts(monkeypatch):
+    _configure_email(monkeypatch)
+    message = notifications.build_email("s", "> [!WARNING]\n> **careful** now", ["a@example.com"])
+    assert "<strong" in _html_part(message) and "#d97706" in _html_part(message)
+    text = _text_part(message)
+    assert "WARNING:" in text and "careful now" in text and "**" not in text
+
+
+def test_the_kind_colours_the_email(monkeypatch):
+    _configure_email(monkeypatch)
+    down = _html_part(notifications.build_email("s", "m", ["a@example.com"], kind="down"))
+    up = _html_part(notifications.build_email("s", "m", ["a@example.com"], kind="recovered"))
+    assert "#e5484d" in down and "#2fb67c" in up
+
+
+def test_the_button_needs_the_public_address(isolated_db, monkeypatch):
+    _configure_email(monkeypatch)
+    action = ("Open the status page", "/")
+    without = notifications.build_email("s", "m", ["a@example.com"], action=action)
+    assert "Open the status page" not in _html_part(without)
+    db.set_setting("public_url", "https://status.example")
+    with_url = notifications.build_email("s", "m", ["a@example.com"], action=action)
+    assert 'href="https://status.example/"' in _html_part(with_url)
+    assert "Open the status page: https://status.example/" in _text_part(with_url)
+
+
+def test_the_footer_says_why_the_email_arrived(monkeypatch):
+    _configure_email(monkeypatch)
+    admin = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="admin"))
+    user = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="user"))
+    direct = _text_part(notifications.build_email("s", "m", ["a@example.com"], audience="direct"))
+    assert "admin alert list" in admin
+    assert "notification settings" in user
+    assert "Sent to you by the admin" in direct
+
+
+def test_the_email_never_references_anything_remote(isolated_db, monkeypatch):
+    """No images and no web fonts: the portal is often behind Cloudflare Access, and a
+    remote resource in an email is also a read receipt."""
+    _configure_email(monkeypatch)
+    db.set_setting("public_url", "https://status.example")
+    body = _html_part(notifications.build_email(
+        "s", "![logo](https://status.example/logo.png) [x](/account)", ["a@example.com"],
+        action=("Open", "/")))
+    assert "<img" not in body and "@import" not in body and "src=" not in body
+
+
+def test_send_email_footer_follows_who_it_was_sent_to(monkeypatch):
+    _configure_email(monkeypatch)
+    monkeypatch.setattr(notifications, "_smtp_connection", lambda: _FakeSMTP("h", 1))
+    _FakeSMTP.instances.clear()
+    notifications.send_email("s", "m")
+    notifications.send_email("s", "m", recipients=["someone@example.com"])
+    texts = [_text_part(m) for inst in _FakeSMTP.instances for m in inst.sent]
+    assert "admin alert list" in texts[0] and "notification settings" in texts[1]
+
+
 # ---------------------------------------------------------------------------
 # Against a real SMTP conversation, not a fake object
 # ---------------------------------------------------------------------------
@@ -318,7 +417,8 @@ def test_a_real_smtp_conversation_delivers_the_message(monkeypatch):
     bodies = [p.get_payload(decode=True).decode() for p in parsed.walk()
               if p.get_content_type() in ("text/plain", "text/html")]
     assert any("Jellyfin is unreachable." in b for b in bodies)
-    assert any("<h2" in b for b in bodies)
+    assert any('<h1 class="em-title"' in b for b in bodies)
+    assert parsed["Date"] and parsed["Message-ID"].endswith("@example.com>")
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +530,23 @@ def test_every_other_webhook_post_is_unchanged(monkeypatch):
     calls = []
     monkeypatch.setattr(notifications.requests, "post", lambda *a, **k: calls.append(k))
     notifications.notify("Incident opened", "Jellyfin is down")
-    assert calls[0]["json"] == {"content": "**Incident opened**\nJellyfin is down"}
+    assert set(calls[0]["json"]) == {"embeds"}
+
+
+def test_webhook_alerts_are_coloured_embeds_with_facts(isolated_db, monkeypatch):
+    _no_email(monkeypatch)
+    monkeypatch.setattr(config, "DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
+    monkeypatch.setattr(config, "NTFY_URL", "")
+    db.set_setting("public_url", "https://status.example")
+    calls = []
+    monkeypatch.setattr(notifications.requests, "post", lambda *a, **k: calls.append(k))
+    notifications.notify("Jellyfin is down", "**Jellyfin** is unreachable.", kind="down",
+                         facts=[("Service", "Jellyfin")])
+    embed = calls[0]["json"]["embeds"][0]
+    assert embed["color"] == 0xED4245 and embed["title"] == "🔴 Jellyfin is down"
+    assert embed["description"] == "**Jellyfin** is unreachable."
+    assert embed["fields"] == [{"name": "Service", "value": "Jellyfin", "inline": True}]
+    assert embed["url"] == "https://status.example/"
 
 
 def test_starttls_verifies_certificate_and_hostname_by_default(monkeypatch):

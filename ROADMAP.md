@@ -477,6 +477,10 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
 - Public page about 2.3x cheaper to render (cached uptime strips), the database about
   half the size (a dead index dropped), disks and CPU no longer read or blocked inside
   requests, and health-check alerts sent off the check worker.
+- 2.1.0: Markdown everywhere an admin writes (GitHub alerts, previews, a wiki writing
+  guide); redesigned emails, Discord `/status`, webhook embeds and ntfy pushes; one alert
+  per health-check cycle instead of one per service; integration checks honour the
+  service's retries; the per-user notification queue backs off over ~3 h.
 
 ## Overall take
 

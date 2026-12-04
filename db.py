@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 _logger = logging.getLogger(__name__)
 
@@ -727,7 +728,9 @@ def init_db():
             created_at TEXT NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
             sent_at TEXT,
-            last_error TEXT NOT NULL DEFAULT ''
+            last_error TEXT NOT NULL DEFAULT '',
+            tone TEXT NOT NULL DEFAULT '',
+            next_attempt_at TEXT
         )
     """)
 
@@ -857,6 +860,11 @@ def init_db():
     # what came of it. No FK constraint: _ensure_column can't add one to an existing
     # table, so a deleted incident is handled by the LEFT JOIN reading it instead.
     _ensure_column(conn, "problem_reports", "incident_id", "INTEGER")
+    # An announcement's type (info/success/warning/critical), so its email is coloured
+    # like the banner. '' for everything else - the event alone decides those.
+    _ensure_column(conn, "notification_queue", "tone", "TEXT NOT NULL DEFAULT ''")
+    # When a failed row may be tried again (NULL = now). See NOTIFICATION_RETRY_MINUTES.
+    _ensure_column(conn, "notification_queue", "next_attempt_at", "TEXT")
     conn.commit()
 
     # Write-ahead logging. SQLite's default rollback journal takes a database-wide
@@ -1010,6 +1018,37 @@ def looks_like_email(value):
     and "something that isn't an address" are both "can't send", and every caller
     treats them identically."""
     return bool(value) and bool(EMAIL_RE.match(value.strip()))
+
+
+def normalize_public_url(raw):
+    """The portal's public address as the admin typed it -> `https://host[/path]` with
+    no trailing slash, "" for blank, or None when it isn't an http(s) address with a
+    host (the caller refuses it rather than storing something every link would break
+    on). Query strings and fragments are dropped: links are built by appending a path."""
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if "://" not in value:
+        value = "https://" + value
+    parsed = urlsplit(value)
+    try:
+        parsed.port  # raises on "host:notaport" (what "javascript:alert(1)" becomes)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or any(
+            c.isspace() or c in "<>\"'`" for c in value):
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
+def public_url():
+    """The public address set on /admin/settings, or "" when unknown. Used to put links
+    back to the portal in emails and Discord posts, which can't use relative links.
+    Never raises: it is read on the health-check thread, through notify()."""
+    try:
+        return normalize_public_url(get_setting("public_url", "")) or ""
+    except Exception:
+        return ""
 
 
 # The largest value an SQLite INTEGER holds. Anything parsed from outside that ends up
@@ -2940,19 +2979,25 @@ def seerr_contacts_synced_at():
 # writes a row here, and a scheduled task drains it. Same rule every other outbound
 # call in this app follows, and the reason a slow SMTP server can't make an admin's
 # "reply" button hang.
-MAX_NOTIFICATION_ATTEMPTS = 5
+MAX_NOTIFICATION_ATTEMPTS = 8
+# Minutes to wait after the Nth failure before the next try - about three hours in
+# all. Before 2.1.0 a failed row was retried on every run of the 2-minute task and
+# given up after 5, so an SMTP server or Discord outage of ten minutes silently lost
+# everything queued during it (docs/HISTORY.md -> "Retries that only covered half
+# the check").
+NOTIFICATION_RETRY_MINUTES = (2, 4, 8, 15, 30, 60, 60)
 
 
-def enqueue_notification(user_id, event, subject, body):
+def enqueue_notification(user_id, event, subject, body, tone=""):
     """Queues one notification. Cheap enough to call from a request handler: one INSERT,
     no network."""
     if not user_id:
         return None
     conn = get_db()
     cur = conn.execute("""
-        INSERT INTO notification_queue (user_id, event, subject, body, created_at)
-        VALUES (?, ?, ?, ?, ?)
-    """, (user_id, event, subject, body, now_iso()))
+        INSERT INTO notification_queue (user_id, event, subject, body, created_at, tone)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (user_id, event, subject, body, now_iso(), tone or ""))
     conn.commit()
     new_id = cur.lastrowid
     conn.close()
@@ -2966,8 +3011,9 @@ def pending_notifications(limit=50):
     rows = conn.execute("""
         SELECT * FROM notification_queue
         WHERE sent_at IS NULL AND attempts < ?
+          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
         ORDER BY created_at LIMIT ?
-    """, (MAX_NOTIFICATION_ATTEMPTS, limit)).fetchall()
+    """, (MAX_NOTIFICATION_ATTEMPTS, now_iso(), limit)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -2982,8 +3028,13 @@ def mark_notification_sent(notification_id):
 
 def mark_notification_failed(notification_id, error):
     conn = get_db()
-    conn.execute("UPDATE notification_queue SET attempts=attempts+1, last_error=? WHERE id=?",
-                  (str(error)[:300], notification_id))
+    row = conn.execute("SELECT attempts FROM notification_queue WHERE id=?",
+                       (notification_id,)).fetchone()
+    attempts = (row["attempts"] if row else 0) + 1
+    wait = NOTIFICATION_RETRY_MINUTES[min(attempts, len(NOTIFICATION_RETRY_MINUTES)) - 1]
+    next_attempt = (datetime.now(timezone.utc) + timedelta(minutes=wait)).isoformat()
+    conn.execute("UPDATE notification_queue SET attempts=?, last_error=?, next_attempt_at=? "
+                 "WHERE id=?", (attempts, str(error)[:300], next_attempt, notification_id))
     conn.commit()
     conn.close()
 
