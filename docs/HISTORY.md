@@ -2737,3 +2737,14 @@ gaps were behind it:
 Not changed, and worth knowing: a service's retries all happen inside one cycle,
 seconds apart. A restart that takes longer than `retry_count × retry_interval_seconds`
 still opens an incident; that window is what the two fields are for.
+
+### What 2.1.0-rc.1 was verified against (2026-12-04)
+
+Here, in the Linux sandbox: the full test suite; the real server on a scratch database
+driven in Chromium (public page with Markdown and alerts in both themes, the editor's
+three previews, the notifications preview page, no console errors); real emails built
+by `build_email()` rendered in Chromium in light and dark colour schemes. **Not**
+verified: how those emails look in real Gmail/Outlook (no SMTP here), a real Discord
+post or `/status` message (no gateway; the mobile two-column layout in particular is an
+assumption about Discord's client), and a real ntfy push (the `Priority`/`Tags`/`Click`
+headers follow ntfy's documentation).

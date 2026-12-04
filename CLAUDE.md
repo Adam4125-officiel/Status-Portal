@@ -52,6 +52,11 @@ code, don't loosen the test. If you genuinely need an exception, add it explicit
 before calling anything done, and say plainly what you did and didn't verify. Most
 bugs in `docs/HISTORY.md` passed their unit tests.
 
+**User-facing docs live in the GitHub wiki** (`Status-Portal.wiki.git`, pages such as
+*Writing messages*, *Configuration Reference*, *Security Notes*). A change a user would
+notice — a new setting, env var, syntax, page — updates the wiki in the same batch; the
+admin panel links to *Writing messages* (`FORMATTING_HELP_URL` in `app.py`).
+
 **Two companion files:**
 
 - `ROADMAP.md` — open feature ideas, plus symptoms whose cause is still unknown.
@@ -142,7 +147,9 @@ Three things that are true no matter what you're touching:
 A personal Flask/SQLite status portal for a home server (Jellyfin, *Arr stack,
 Jellyseerr, SMB...), meant to run via plain Python (`python serve_waitress.py` in
 production), not Docker-first (Docker support exists as a secondary option). Single
-admin, no user accounts. The user manages everything from `/admin` — they're
+admin; visitors can optionally sign in with their Jellyfin account (a separate identity,
+see `docs/claude/auth-and-accounts.md`), but there are no portal-managed user accounts.
+The user manages everything from `/admin` — they're
 Python-comfortable but explicitly don't want to need Flask knowledge, so anything
 routine (toggles, text, intervals that make sense to change often) belongs in the
 DB-backed Settings pages, not a code edit.
