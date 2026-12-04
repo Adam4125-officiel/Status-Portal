@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 _logger = logging.getLogger(__name__)
 
@@ -1010,6 +1011,37 @@ def looks_like_email(value):
     and "something that isn't an address" are both "can't send", and every caller
     treats them identically."""
     return bool(value) and bool(EMAIL_RE.match(value.strip()))
+
+
+def normalize_public_url(raw):
+    """The portal's public address as the admin typed it -> `https://host[/path]` with
+    no trailing slash, "" for blank, or None when it isn't an http(s) address with a
+    host (the caller refuses it rather than storing something every link would break
+    on). Query strings and fragments are dropped: links are built by appending a path."""
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if "://" not in value:
+        value = "https://" + value
+    parsed = urlsplit(value)
+    try:
+        parsed.port  # raises on "host:notaport" (what "javascript:alert(1)" becomes)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or any(
+            c.isspace() or c in "<>\"'`" for c in value):
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
+def public_url():
+    """The public address set on /admin/settings, or "" when unknown. Used to put links
+    back to the portal in emails and Discord posts, which can't use relative links.
+    Never raises: it is read on the health-check thread, through notify()."""
+    try:
+        return normalize_public_url(get_setting("public_url", "")) or ""
+    except Exception:
+        return ""
 
 
 # The largest value an SQLite INTEGER holds. Anything parsed from outside that ends up

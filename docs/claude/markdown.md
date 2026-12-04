@@ -26,7 +26,7 @@
   the obvious thing to type and GitHub has no such type. Text on the marker's own line
   is accepted (GitHub would show a plain quote) — friendlier, and harmless.
 - **Relative links leave the site through `_absolutize()`**: prefixed with the public
-  address (`config`/setting `public_url`) when known, turned back into plain text when
+  address (`db.public_url()`, the "Public address" field on Settings) when known, turned back into plain text when
   not — a `/status` link in an email or a Discord post means nothing on its own.
 - **Discord inside an embed doesn't show `#` headings**, so `to_discord()` turns them
   into bold lines unless `headings=True`; tables become a monospace code block; text
@@ -34,3 +34,9 @@
 - The help page for people writing messages is the wiki's **Writing messages
   (Markdown)** page; every admin textarea that is rendered with Markdown links to it.
   Keep it in step when syntax support changes.
+- **`db.public_url()` is the one place the portal's own address comes from** (setting
+  `public_url`, edited on Settings → Public page, normalised by
+  `db.normalize_public_url()`). It is only ever used to *build links* for things read
+  outside the site (emails, Discord, RSS). Nothing fetches from it, and it must never
+  become a reason to — the portal is often behind Cloudflare Access. Blank is a
+  legitimate value: every consumer degrades to "no button / no link".

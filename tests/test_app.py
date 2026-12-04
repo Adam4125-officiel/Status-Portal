@@ -3466,6 +3466,40 @@ def test_admin_settings_general_saves_public_history_days(client):
     assert app_module._public_history_days() == 45
 
 
+def test_admin_settings_saves_the_public_address_normalised(client):
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    client.post("/admin/settings/general", data={"public_url": " status.example.com/ "})
+    assert db.get_setting("public_url") == "https://status.example.com"
+    assert db.public_url() == "https://status.example.com"
+    assert 'value="https://status.example.com"' in client.get("/admin/settings").data.decode()
+
+
+def test_an_invalid_public_address_is_refused_but_the_rest_of_the_form_saves(client):
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    db.set_setting("public_url", "https://old.example")
+    resp = client.post("/admin/settings/general", data={
+        "public_url": "javascript:alert(1)", "site_name": "Renamed"}, follow_redirects=True)
+    assert b"public address" in resp.data
+    assert db.get_setting("public_url") == "https://old.example"
+    assert db.get_setting("site_name") == "Renamed"
+
+
+def test_public_url_never_raises_and_rejects_a_bad_stored_value(monkeypatch):
+    monkeypatch.setattr(db, "get_setting", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    assert db.public_url() == ""
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", ""), ("status.example.com", "https://status.example.com"),
+    ("http://host:8080/portal/", "http://host:8080/portal"),
+    ("https://x.example/?q=1#frag", "https://x.example"),
+    ("javascript:alert(1)", None), ("ftp://x.example", None), ("https://", None),
+    ("https://a b.example", None), ("https://x.example:99999", None),
+])
+def test_normalize_public_url(raw, expected):
+    assert db.normalize_public_url(raw) == expected
+
+
 def test_public_history_days_blank_means_unlimited(client):
     assert app_module._public_history_days() is None
 

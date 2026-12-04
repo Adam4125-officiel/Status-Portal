@@ -136,6 +136,7 @@ def admin_settings():
                             media_requires_login=_media_requires_login(),
                             refresh_seconds=config.PUBLIC_REFRESH_SECONDS,
                             site_name=db.get_setting("site_name", "Server"),
+                            public_url=db.get_setting("public_url", ""),
                             show_public=_public_resource_visibility(),
                             highload_thresholds=integrations.high_load_thresholds(),
                             section_order=section_order, section_labels=section_labels,
@@ -153,6 +154,14 @@ def admin_settings():
 @login_required
 def admin_settings_general():
     db.set_setting("site_name", request.form.get("site_name", "").strip() or "Server")
+    # The rest of the form still saves when this one field is refused: losing every
+    # other change over a typo in one box is the worse outcome.
+    public_url = db.normalize_public_url(request.form.get("public_url"))
+    if public_url is None:
+        flash("That public address isn't an http(s) address, so it wasn't saved - "
+              "e.g. https://status.example.com.", "error")
+    else:
+        db.set_setting("public_url", public_url)
     for key in _PUBLIC_RESOURCE_KEYS:
         db.set_setting(key, "1" if request.form.get(key) else "0")
     for key in _PUBLIC_MEDIA_KEYS:
