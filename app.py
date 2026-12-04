@@ -8,7 +8,6 @@ import ipaddress
 import logging
 import os
 import platform
-import re
 import secrets
 import sys
 import threading
@@ -38,6 +37,7 @@ import health
 import integrations
 import jellyfin_auth
 import logging_setup
+import markdown_render
 import media_search
 import monitoring
 import scheduler
@@ -754,21 +754,15 @@ def _check_csrf():
         abort(400)
 
 
-_URL_RE = re.compile(r"(https?://[^\s<]+)")
-_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
-
-
 @app.template_filter("richtext")
 def richtext_filter(text):
-    """Free text (announcements, info page) -> minimal, safe HTML.
-    Supports **bold**, auto-clickable links, line breaks."""
+    """Free text (announcements, incidents, maintenance, the info page, release notes)
+    -> safe HTML, through markdown_render.to_html(): GitHub-flavoured Markdown with
+    alerts, raw HTML escaped, no images, only http(s)/mailto/site-relative links.
+    The `.md` wrapper is what the Markdown styles in style.css hang off."""
     if not text:
         return ""
-    out = str(escape(text))
-    out = _BOLD_RE.sub(r"<strong>\1</strong>", out)
-    out = _URL_RE.sub(lambda m: f'<a href="{m.group(1)}" target="_blank" rel="noopener">{m.group(1)}</a>', out)
-    out = out.replace("\n", "<br>")
-    return Markup(out)
+    return Markup('<div class="md">' + markdown_render.to_html(text) + "</div>")
 
 
 # ---------------------------------------------------------------------------
@@ -788,6 +782,11 @@ def login_required(f):
 MIN_ADMIN_PASSWORD_LENGTH = 12
 # For the forms' minlength and hint, so the number lives in one place.
 app.jinja_env.globals["min_admin_password_length"] = MIN_ADMIN_PASSWORD_LENGTH
+
+# The wiki page every Markdown message box links to ("Formatting help"). One place, so a
+# renamed page is one edit; templates/_md_tools.html draws the link.
+FORMATTING_HELP_URL = "https://github.com/Adam4125-officiel/Status-Portal/wiki/Writing-messages"
+app.jinja_env.globals["formatting_help_url"] = FORMATTING_HELP_URL
 
 
 def is_first_run():
@@ -2216,6 +2215,7 @@ import routes.account
 import routes.admin_content
 import routes.admin_home
 import routes.admin_integrations
+import routes.admin_preview
 import routes.admin_settings
 import routes.admin_system
 import routes.admin_users

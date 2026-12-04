@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {% block title %}{{ 'Edit' if is_edit else 'New' }} announcement — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -13,7 +14,7 @@
   <div class="field">
     <label for="message">Message</label>
     <textarea id="message" name="message" required>{{ announcement.message if announcement else '' }}</textarea>
-    <div class="field-hint">Tip: **text** for bold, http(s) links become clickable automatically.</div>
+    {{ md_tools('message', 'announcement', ('page', 'email', 'discord'), title_from='#title', tone_from='#type') }}
   </div>
   <div class="field">
     <label for="type">Type</label>

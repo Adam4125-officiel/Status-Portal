@@ -1453,6 +1453,43 @@ def test_integration_checks_run_in_parallel_in_real_time(isolated_db):
     assert all(e["status"]["reachable"] for e in health_module._integration_status_cache.values())
 
 
+def test_an_integration_check_uses_the_linked_services_retries(isolated_db, monkeypatch):
+    """Before 2.1.0 the service's retry settings only covered its web check: one failed
+    API call opened an incident regardless. Now an unreachable answer is retried like
+    the web check is, and a recovery within the retries is not an outage."""
+    import integrations as integrations_module
+    answers = iter([{"reachable": False, "error": "timeout"},
+                    {"reachable": True, "version": "1", "issues": []}])
+    calls = []
+
+    def fake_fetch(integ):
+        calls.append(integ["id"])
+        return next(answers)
+
+    monkeypatch.setattr(integrations_module, "fetch_integration_status", fake_fetch)
+    monkeypatch.setattr(health_module.time, "sleep", lambda s: None)
+    sid = db.create_service({"name": "Jellyfin", "url": "http://j.example",
+                             "retry_count": 2, "retry_interval_seconds": 1})
+    db.create_integration({"name": "Jellyfin", "kind": "arr", "base_url": "http://j.example",
+                            "api_key": "k", "enabled": 1, "service_id": sid, "auto_incident": 1})
+    health_module._refresh_integration_cache()
+    assert len(calls) == 2
+    assert all(e["status"]["reachable"] for e in health_module._integration_status_cache.values())
+
+
+def test_an_integration_without_retries_is_checked_once(isolated_db, monkeypatch):
+    import integrations as integrations_module
+    calls = []
+    monkeypatch.setattr(integrations_module, "fetch_integration_status",
+                        lambda integ: calls.append(1) or {"reachable": False, "error": "x"})
+    monkeypatch.setattr(health_module.time, "sleep", lambda s: None)
+    sid = db.create_service({"name": "Sonarr", "url": "http://s.example"})
+    db.create_integration({"name": "Sonarr", "kind": "arr", "base_url": "http://s.example",
+                            "api_key": "k", "enabled": 1, "service_id": sid})
+    health_module._refresh_integration_cache()
+    assert calls == [1]
+
+
 def test_integration_lifecycle_stays_level_triggered_with_real_fetches(isolated_db):
     """CLAUDE.md: touching the integration lifecycle's caller needs a real-timing test
     beside the mocked ones. Against a genuinely closed port: no incident on the first
@@ -1708,7 +1745,7 @@ def test_report_problem_post_creates_report_and_notifies(client, monkeypatch):
     assert reports[0]["status"] == "new"
     assert notified and "Jellyfin card" in notified[0][1]
     # Visitor-written text: the webhook post must not be able to ping anyone.
-    assert notified[0][2] == {"allow_mentions": False}
+    assert notified[0][2]["allow_mentions"] is False and notified[0][2]["kind"] == "report"
 
 
 def test_report_problem_honeypot_silently_discards(client):
@@ -2132,19 +2169,65 @@ def test_admin_maintenance_window_with_past_start_applies_immediately(client):
 
 def test_auto_incident_lifecycle_fires_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: calls.append((title, msg)))
     service = db.list_services()[0]
 
     health_module._handle_incident_lifecycle(service, previous_status="operational", new_status="down")
+    assert calls == []  # queued for the end of the cycle, not sent from the worker
+    health_module._flush_incident_alerts()
     health_module._handle_incident_lifecycle(service, previous_status="down", new_status="operational")
+    health_module._flush_incident_alerts()
 
-    assert calls[0][0] == "Incident opened"
-    assert calls[1][0] == "Incident resolved"
+    assert calls[0][0] == f"{service['name']} is down"
+    assert calls[1][0] == f"{service['name']} has recovered"
+
+
+def test_services_going_down_in_the_same_cycle_make_one_alert(isolated_db, monkeypatch):
+    """A crashed server takes every service down in one cycle: that is one event, and
+    it used to be one email, Discord post and push per service."""
+    calls = []
+    monkeypatch.setattr(notifications, "notify_async",
+                        lambda title, msg, **kw: calls.append((title, msg, kw)))
+    names = ["Alpha", "Beta", "Gamma"]
+    services = [db.get_service(db.create_service({"name": n, "url": "", "description": ""}))
+                for n in names]
+    for s in services:
+        health_module._handle_incident_lifecycle(s, previous_status="operational", new_status="down")
+    health_module._flush_incident_alerts()
+    assert len(calls) == 1
+    title, message, kw = calls[0]
+    assert title == "3 services are down" and kw["kind"] == "down"
+    assert all(f"**{n}**" in message for n in names)
+
+    calls.clear()
+    for s in services:
+        health_module._handle_incident_lifecycle(s, previous_status="down", new_status="operational")
+    health_module._flush_incident_alerts()
+    assert [c[0] for c in calls] == ["3 services have recovered"]
+    assert "down for" in calls[0][1]
+
+    health_module._flush_incident_alerts()  # nothing left over
+    assert len(calls) == 1
+
+
+def test_a_recovery_says_how_long_it_was_down(isolated_db, monkeypatch):
+    calls = []
+    monkeypatch.setattr(notifications, "notify_async",
+                        lambda title, msg, **kw: calls.append(kw))
+    health_module._queue_incident_alert("recovered", "Jellyfin", since="2000-01-01T00:00:00+00:00")
+    health_module._flush_incident_alerts()
+    assert calls[0]["facts"][1][0] == "Down for" and calls[0]["facts"][1][1].endswith("days")
+
+
+def test_humanize_duration():
+    h = health_module._humanize_duration
+    assert h(20) == "less than a minute" and h(12 * 60) == "12 min"
+    assert h(125 * 60) == "2 h 5 min" and h(3 * 3600) == "3 h" and h(5 * 86400) == "5 days"
 
 
 def test_incident_update_fires_notification(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify", lambda title, msg, **kw: calls.append((title, msg)))
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     db.create_incident({"title": "Test outage", "status": "investigating"})
     iid = db.list_incidents()[0]["id"]
@@ -2176,7 +2259,7 @@ def test_the_health_check_never_waits_on_a_notification(isolated_db, monkeypatch
 
 def test_maintenance_events_fire_notifications(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: calls.append((title, msg)))
     sid = db.list_services()[0]["id"]
     db.create_maintenance_window({
         "service_id": sid, "title": "Upgrade", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
@@ -2185,8 +2268,8 @@ def test_maintenance_events_fire_notifications(isolated_db, monkeypatch):
 
     # Both start and end are due at once here (window fully in the past) - both fire.
     titles = [c[0] for c in calls]
-    assert "Maintenance started" in titles
-    assert "Maintenance ended" in titles
+    assert any(t.startswith("Maintenance started") for t in titles)
+    assert any(t.startswith("Maintenance ended") for t in titles)
 
 
 def test_multi_service_maintenance_sends_one_notification_not_one_per_service(
@@ -2198,7 +2281,7 @@ def test_multi_service_maintenance_sends_one_notification_not_one_per_service(
     admin_calls = []
     subscriber_calls = []
     monkeypatch.setattr(notifications, "notify_async",
-                        lambda title, msg: admin_calls.append((title, msg)))
+                        lambda title, msg, **kw: admin_calls.append((title, msg)))
     monkeypatch.setattr(app_module.user_notify, "notify_service_subscribers",
                         lambda event, subject, body, **kw:
                             subscriber_calls.append((event, subject, body)))
@@ -2215,7 +2298,8 @@ def test_multi_service_maintenance_sends_one_notification_not_one_per_service(
     # is exactly two notifications - one per transition - not two per service.
     assert len(admin_calls) == 2, admin_calls
     assert len(subscriber_calls) == 2, subscriber_calls
-    assert [c[0] for c in admin_calls] == ["Maintenance started", "Maintenance ended"]
+    assert [c[0] for c in admin_calls] == ["Maintenance started: Alpha, Beta, Gamma",
+                                           "Maintenance ended: Alpha, Beta, Gamma"]
 
     # And every covered service is named in the one message that gets sent.
     for name in ("Alpha", "Beta", "Gamma"):
@@ -2229,7 +2313,7 @@ def test_multi_service_maintenance_sends_one_notification_not_one_per_service(
 def test_single_service_maintenance_wording_is_unchanged(isolated_db, monkeypatch):
     """The grouping above must not turn a one-service window's message into a plural."""
     subscriber_calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: None)
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: None)
     monkeypatch.setattr(app_module.user_notify, "notify_service_subscribers",
                         lambda event, subject, body, **kw:
                             subscriber_calls.append((event, subject, body)))
@@ -2252,7 +2336,7 @@ def test_two_separate_windows_still_notify_separately(isolated_db, monkeypatch):
     same cycle are two different things and must stay two notifications."""
     admin_calls = []
     monkeypatch.setattr(notifications, "notify_async",
-                        lambda title, msg: admin_calls.append((title, msg)))
+                        lambda title, msg, **kw: admin_calls.append((title, msg)))
     monkeypatch.setattr(app_module.user_notify, "notify_service_subscribers",
                         lambda *a, **kw: None)
     a = db.create_service({"name": "Alpha", "url": "", "description": ""})
@@ -2285,24 +2369,24 @@ def test_lowdisk_threshold_blank_means_disabled(isolated_db):
 def test_check_low_disk_space_fires_once_on_cross_and_once_on_recovery(isolated_db, monkeypatch):
     db.set_setting("lowdisk_percent_threshold", "90")
     calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: calls.append((title, msg)))
 
     low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(low)
-    assert [c[0] for c in calls] == ["Low disk space"]
+    assert [c[0] for c in calls] == ["Low disk space on /"]
 
     # Still low on the next cycle - no repeat notification.
     health_module._check_low_disk_space(low)
-    assert [c[0] for c in calls] == ["Low disk space"]
+    assert [c[0] for c in calls] == ["Low disk space on /"]
 
     recovered = {"disks": [{"path": "/", "display_name": "/", "percent": 50, "free_gb": 40}]}
     health_module._check_low_disk_space(recovered)
-    assert [c[0] for c in calls] == ["Low disk space", "Disk space back to normal"]
+    assert [c[0] for c in calls] == ["Low disk space on /", "Disk space back to normal on /"]
 
 
 def test_check_low_disk_space_noop_when_threshold_unset(isolated_db, monkeypatch):
     calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: calls.append((title, msg)))
     health_module._check_low_disk_space({"disks": [{"path": "/", "display_name": "/", "percent": 99, "free_gb": 1}]})
     assert calls == []
 
@@ -2316,7 +2400,7 @@ def test_low_disk_alert_state_survives_restart_no_duplicate_notification(isolate
     db.set_setting("lowdisk_percent_threshold", "90")
     db.set_low_disk_alert_state("/", True)
     calls = []
-    monkeypatch.setattr(notifications, "notify_async", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify_async", lambda title, msg, **kw: calls.append((title, msg)))
 
     still_low = {"disks": [{"path": "/", "display_name": "/", "percent": 95, "free_gb": 2}]}
     health_module._check_low_disk_space(still_low)
@@ -3466,6 +3550,40 @@ def test_admin_settings_general_saves_public_history_days(client):
     assert app_module._public_history_days() == 45
 
 
+def test_admin_settings_saves_the_public_address_normalised(client):
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    client.post("/admin/settings/general", data={"public_url": " status.example.com/ "})
+    assert db.get_setting("public_url") == "https://status.example.com"
+    assert db.public_url() == "https://status.example.com"
+    assert 'value="https://status.example.com"' in client.get("/admin/settings").data.decode()
+
+
+def test_an_invalid_public_address_is_refused_but_the_rest_of_the_form_saves(client):
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    db.set_setting("public_url", "https://old.example")
+    resp = client.post("/admin/settings/general", data={
+        "public_url": "javascript:alert(1)", "site_name": "Renamed"}, follow_redirects=True)
+    assert b"public address" in resp.data
+    assert db.get_setting("public_url") == "https://old.example"
+    assert db.get_setting("site_name") == "Renamed"
+
+
+def test_public_url_never_raises_and_rejects_a_bad_stored_value(monkeypatch):
+    monkeypatch.setattr(db, "get_setting", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    assert db.public_url() == ""
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", ""), ("status.example.com", "https://status.example.com"),
+    ("http://host:8080/portal/", "http://host:8080/portal"),
+    ("https://x.example/?q=1#frag", "https://x.example"),
+    ("javascript:alert(1)", None), ("ftp://x.example", None), ("https://", None),
+    ("https://a b.example", None), ("https://x.example:99999", None),
+])
+def test_normalize_public_url(raw, expected):
+    assert db.normalize_public_url(raw) == expected
+
+
 def test_public_history_days_blank_means_unlimited(client):
     assert app_module._public_history_days() is None
 
@@ -3473,7 +3591,7 @@ def test_public_history_days_blank_means_unlimited(client):
 def test_notifications_test_button_sends_via_shared_dispatch(client, monkeypatch):
     monkeypatch.setattr(app_module.config, "DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
     calls = []
-    monkeypatch.setattr(notifications, "notify", lambda title, msg: calls.append((title, msg)))
+    monkeypatch.setattr(notifications, "notify", lambda title, msg, **kw: calls.append((title, msg)))
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     resp = client.post("/admin/notifications/test", follow_redirects=True)
     assert resp.status_code == 200

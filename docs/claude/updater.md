@@ -146,13 +146,12 @@
   `release_notes_omitted` and `current_notes` (the running version's own entry) into
   the cache the About page reads.
 - **A release `body` is untrusted network input and must only ever be rendered through
-  `richtext`.** It escapes first and then permits a deliberately tiny subset (bold,
-  links, line breaks), so Markdown headings and bullets show as the literal characters
-  the release author typed. That is the accepted trade - never swap in a real Markdown
-  renderer here without one that is escaping-safe by construction, and never mark a
-  body `|safe`. The CSS deliberately has **no `white-space: pre-wrap`**: `richtext`
-  already turns every newline into a `<br>`, so preserving the newlines too would
-  double every line break.
+  `richtext`.** Since 2.1.0 that is `markdown_render.to_html()`, which *is* escaping-safe
+  by construction (`html=False`, a link allow-list, no images - see
+  `docs/claude/markdown.md`), so headings, lists and GitHub alerts in the notes now render.
+  Never mark a body `|safe`, and never switch that renderer's `html` option on. The CSS
+  deliberately has **no `white-space: pre-wrap`**: Markdown with `breaks=True` already
+  turns every newline into a `<br>`, so preserving the newlines too would double them.
 - **`MAX_RELEASE_NOTES` (20) caps how many intervening releases are rendered**, with
   the remainder reported as a count rather than silently dropped - a portal left
   un-updated for a long time must not render, or cache, a page of unbounded length.

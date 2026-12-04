@@ -36,11 +36,38 @@
   both STARTTLS and SSL). `PORTAL_SMTP_VERIFY_TLS=false` is the explicit opt-out for a
   self-signed local relay. `build_email()` flattens line breaks in the subject to
   spaces, since a header can't hold them and `notify()` must never raise.
-- **The HTML body is built with `html.escape()`, not a Jinja template.**
-  `notifications.py` is called from the background health-check thread, where there is
-  no app or request context to render a template in — and this module deliberately
-  doesn't import Flask. Plain text is set *first* because in `multipart/alternative`
-  the last part is the preferred one.
+- **The email layout lives in `message_style.render_email()`, built with `html.escape()`
+  and f-strings, not a Jinja template.** `notifications.py` is called from the background
+  health-check thread, where there is no app or request context, and neither module
+  imports Flask. The body is Markdown (`markdown_render.to_email_html()` for the HTML
+  part, `to_plain()` for the text part). Plain text is set *first* because in
+  `multipart/alternative` the last part is the preferred one. Table layout + inline
+  styles is deliberate (Gmail/Outlook); the `<style>` block carries only dark-mode
+  overrides. **Nothing remote, ever** — no images, no web fonts: the portal is often
+  behind Cloudflare Access, and a remote resource is also a read receipt (a test pins it).
+- **`message_style.KINDS` is the one table of how each kind of message looks** — email
+  label/colours, Discord embed colour, ntfy priority/tags. `notify(..., kind=, tone=,
+  facts=, action=)` carries it to every channel; per-user emails get theirs from
+  `user_notify.EVENT_EMAIL_STYLE` (a test makes every event have one) and an
+  announcement's type rides along as `notification_queue.tone`. A new kind is one row
+  there, not a colour picked in each channel.
+- **ntfy pushes carry `Priority`/`Tags` from `message_style.KINDS`, a `Click` link when
+  the public address is known, and a plain-text body** (`notifications.ntfy_request()`).
+  The `Title` header is used only for an ASCII title — ntfy needs RFC 2047 for anything
+  else and a raw non-ASCII header raises before the request is sent, so such a title
+  stays as the body's first line, as every title did before 2.1.0.
+- **Who an email is for picks its footer** (`audience`: `admin`, `user`, `direct`), and
+  the footer answers "why did I get this". `send_email()` infers it from whether
+  `recipients` was passed; `send_direct()` passes `direct`. There is deliberately **no
+  `List-Unsubscribe` header**: the owner decided people turn notifications off by
+  signing in to their account page, not from the email.
+- **`build_email()` sets `Date` and `Message-ID`** (domain taken from `PORTAL_SMTP_FROM`).
+  smtplib sends only the headers it is given, and their absence counts against the
+  message with spam filters.
+- **Alert titles name the thing** ("Low disk space on D:", "Maintenance started: Jellyfin,
+  Seerr", "TLS certificate for Wiki expiring"), because the title is the email subject
+  and the push notification's first line — "Low disk space" alone says nothing in an
+  inbox list.
 - **There are two email systems here and they are not the same thing - say so wherever
   either is edited.** `notifications.notify()` -> `send_email()` goes to the *admin
   alert list* (`smtp_recipients`) and deliberately ignores every per-user preference:
@@ -86,6 +113,11 @@
   that can never succeed must not sit in the queue burning attempts.
 - **Partial delivery counts as sent.** Retrying would re-deliver to the channel that
   already worked.
+- **A failed per-user notification backs off** (`next_attempt_at`,
+  `db.NOTIFICATION_RETRY_MINUTES`, up to `MAX_NOTIFICATION_ATTEMPTS` = 8, ~3 h). Don't go
+  back to retrying on every run: that gave up within ~8 minutes and lost everything
+  queued during a short SMTP/Discord outage (`docs/HISTORY.md` -> "Retries that only
+  covered half the check").
 - **`prune_notification_queue()` removes given-up rows too**, after the same 30 days
   as delivered ones, aged by `created_at` since they have no `sent_at`. Before 1.9.1
   a row that hit `MAX_NOTIFICATION_ATTEMPTS` stayed forever. A row still being retried
@@ -255,6 +287,13 @@
   per service instead of one per window"). If you add another fan-out event sourced from
   a per-entity list, group it the same way - and remember `notifications.notify()` is
   three channels behind one call, so a duplication bug there is never confined to one.
+- **Auto-incident alerts are queued, never sent from the lifecycle functions.**
+  `_handle_incident_lifecycle()` and `_handle_integration_incident_lifecycle()` call
+  `health._queue_incident_alert()`; `run_health_checks()` sends the cycle's batch with
+  `_flush_incident_alerts()` (outside the cycle's own try, so a late error can't hold it
+  back). A host crash is one event and must be one alert, not one per service
+  (`docs/HISTORY.md` -> "One alert per service when the whole server went down"). A test
+  calling a lifecycle function directly has to flush to see the alert.
 - **`users_opted_into()` and `get_user_preferences()` must agree about a user with no
   preferences row.** Such a user follows the admin's configured defaults - that is what
   their own account page renders - so the broadcast query has to include them too.

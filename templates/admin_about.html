@@ -84,10 +84,9 @@
                 data-utc="{{ r.published_at }}">{{ r.published_at[:10] }}</span>
         {% endif %}
       </summary>
-      {# The body is Markdown that arrived over the network. richtext escapes it first
-         and then permits a deliberately tiny subset (bold, links, line breaks), so
-         headings and bullets show as the literal characters the author typed. That is
-         the safe trade: this must never become raw HTML from a remote source. #}
+      {# The body is Markdown that arrived over the network. richtext renders it with
+         markdown_render: raw HTML escaped, no images, only http(s)/mailto links. That
+         is the safe trade: this must never become raw HTML from a remote source. #}
       <div class="release-notes__body">{{ r.body | richtext }}</div>
       <a href="{{ r.html_url }}" target="_blank" rel="noopener noreferrer">Read on GitHub ↗</a>
     </details>

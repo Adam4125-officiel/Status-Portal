@@ -197,7 +197,9 @@ def report_problem():
         prefix = f"{service['name']}: " if service else ""
         who = f" (from {user['name']})" if user else ""
         # Anonymous visitor text going into the admin's Discord channel: no pings.
-        notifications.notify_async("Problem reported", f"{prefix}{message[:200]}{who}", allow_mentions=False)
+        notifications.notify_async("Problem reported", f"{prefix}{message[:200]}{who}",
+                                   allow_mentions=False, kind="report",
+                                   action=("Open the reports", "/admin/reports"))
         flash("Thanks — your report has been submitted.", "success")
         return redirect(url_for("report_problem"))
     session["report_form_rendered_at"] = time.time()

@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
 {% block title %}Reports — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -51,12 +52,12 @@
                 · <span class="local-time" data-utc="{{ m.created_at }}">{{ m.created_at[:16].replace('T', ' ') }} UTC</span>
                 {% if m.author == 'admin' %}· {{ 'read' if m.seen else 'unread' }}{% endif %}
               </div>
-              <div class="account-reply__body">{{ m.body }}</div>
+              <div class="account-reply__body">{% if m.author == 'admin' %}{{ m.body|richtext }}{% else %}{{ m.body }}{% endif %}</div>
             </div>
           {% endfor %}
           <form action="{{ url_for('admin_report_reply', rid=r.id) }}" method="POST"
                 style="display: flex; gap: 8px; align-items: flex-start;">
-            <textarea name="reply" rows="2" class="reply-box"
+            <textarea name="reply" rows="2" class="reply-box" id="reply-{{ r.id }}"
                       placeholder="{{ 'Reply to ' ~ r.reporter_user ~ '…' if r.reporter_user_id else 'Anonymous report — a reply here would never be seen' }}"
                       style="flex: 1; min-height: 44px;"
                       {{ 'disabled' if not r.reporter_user_id }}></textarea>
@@ -64,6 +65,7 @@
             <button type="submit" class="btn secondary" style="padding:6px 12px;">Reply</button>
             {% endif %}
           </form>
+          {% if r.reporter_user_id %}{{ md_tools('reply-' ~ r.id, 'reply', ('page',)) }}{% endif %}
           {% if not r.reporter_user_id %}
             <div class="field-hint" style="margin-top: 4px;">
               Submitted anonymously (or before replies existed), so there's no account to

@@ -48,15 +48,48 @@ _retry_in_progress = set()
 # refreshing" because it was, in fact, blocked on a slow outbound HTTP call every time.
 _integration_status_cache = {}
 
+# Incident alerts raised during the current health-check cycle, sent as one message
+# per direction at the end of it (_flush_incident_alerts). A server crash takes every
+# service down in the same cycle, and announcing each one separately meant a dozen
+# emails, Discord posts and phone buzzes in a row for one event (docs/HISTORY.md ->
+# "One alert per service when the whole server went down"). Appended from the check
+# workers, so behind a lock.
+_pending_alerts = []
+_pending_alerts_lock = threading.Lock()
 
-def _fetch_integration_entry(integ):
-    """One integration's cache entry, stamped when its own answer arrived. Never raises
-    - a failure is an unreachable status, exactly as it always was."""
+
+def _fetch_integration_status_once(integ):
     try:
-        status = integrations.fetch_integration_status(integ)
+        return integrations.fetch_integration_status(integ)
     except Exception as e:
-        status = {"reachable": False, "version": None, "issues": [], "error": str(e)}
+        return {"reachable": False, "version": None, "issues": [], "error": str(e)}
+
+
+def _fetch_integration_entry(integ, retry=(0, 0)):
+    """One integration's cache entry, stamped when its own answer arrived. Never raises
+    - a failure is an unreachable status, exactly as it always was.
+
+    `retry` is (attempts, seconds between) - the linked service's own retry settings.
+    An unreachable answer is retried the same way the service's web check is
+    (_check_service_status). Before 2.1.0 it wasn't: one timed-out API call (Jellyfin
+    busy with a library scan, say) opened an incident and sent an alert through
+    _handle_integration_incident_lifecycle, or took the service down via
+    api_health_mode "down", while the web check right next to it was patiently
+    retrying (docs/HISTORY.md -> "Retries that only covered half the check")."""
+    status = _fetch_integration_status_once(integ)
+    retries_left, interval = retry
+    while not status.get("reachable") and retries_left > 0:
+        time.sleep(interval)
+        status = _fetch_integration_status_once(integ)
+        retries_left -= 1
     return {"status": status, "checked_at": db.now_iso()}
+
+
+def _integration_retry(integ, services_by_id):
+    service = services_by_id.get(integ.get("service_id"))
+    if not service:
+        return (0, 0)
+    return (service.get("retry_count") or 0, service.get("retry_interval_seconds") or 0)
 
 
 def _refresh_integration_cache():
@@ -67,8 +100,11 @@ def _refresh_integration_cache():
     # few of those pushed the cycle well past CHECK_INTERVAL_SECONDS. Everything that
     # acts on the answers - the cache write and the incident lifecycle - stays
     # sequential, in list order, below: only the waiting is parallel, not a decision.
+    services_by_id = {svc["id"]: svc for svc in db.list_services()} if enabled else {}
     with ThreadPoolExecutor(max_workers=config.HEALTH_CHECK_WORKERS) as pool:
-        entries = list(pool.map(_fetch_integration_entry, enabled))
+        entries = list(pool.map(
+            lambda integ: _fetch_integration_entry(integ, _integration_retry(integ, services_by_id)),
+            enabled))
     for integ, entry in zip(enabled, entries):
         previous = _integration_status_cache.get(integ["id"])
         status = entry["status"]
@@ -91,9 +127,86 @@ def _refresh_integration_cache():
 
 
 def clear_caches():
-    """Drops the integration-status cache. Called by the admin panel's clear-caches
-    button and between tests; the next health-check cycle refills it."""
+    """Drops the integration-status cache (and any alert not yet flushed). Called by
+    the admin panel's clear-caches button and between tests; the next health-check
+    cycle refills it."""
     _integration_status_cache.clear()
+    with _pending_alerts_lock:
+        _pending_alerts.clear()
+
+
+def _queue_incident_alert(direction, name, detail="", since=None):
+    """Records one service going down ("down") or recovering ("recovered") for this
+    cycle's alert. `since` is the incident's start, for "down for 12 min"."""
+    with _pending_alerts_lock:
+        _pending_alerts.append({"direction": direction, "name": name, "detail": detail,
+                                "since": since, "at": datetime.now(timezone.utc)})
+
+
+def _humanize_duration(seconds):
+    minutes = max(int(seconds // 60), 0)
+    if minutes < 1:
+        return "less than a minute"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    return f"{hours // 24} days"
+
+
+def _down_for(alert):
+    try:
+        started = datetime.fromisoformat(alert["since"])
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        return _humanize_duration((alert["at"] - started).total_seconds())
+    except (TypeError, ValueError):
+        return ""
+
+
+def _flush_incident_alerts():
+    """Sends what this cycle queued: at most one "down" and one "recovered" alert,
+    however many services each covers. Runs at the end of every cycle."""
+    with _pending_alerts_lock:
+        alerts = list(_pending_alerts)
+        _pending_alerts.clear()
+    if not alerts:
+        return
+    when = alerts[0]["at"].strftime("%d %b %Y, %H:%M UTC").lstrip("0")
+    for direction in ("down", "recovered"):
+        group = [a for a in alerts if a["direction"] == direction]
+        if not group:
+            continue
+        if direction == "down":
+            if len(group) == 1:
+                a = group[0]
+                title = f"{a['name']} is down"
+                message = (f"{a['name']} is unreachable: {a['detail']}." if a["detail"]
+                           else f"{a['name']} is unreachable.")
+                facts = [("Service", a["name"]), ("Detected", when)]
+            else:
+                title = f"{len(group)} services are down"
+                message = "These stopped answering in the same check:\n\n" + "\n".join(
+                    f"- **{a['name']}**" + (f" — {a['detail']}" if a["detail"] else "") for a in group)
+                facts = [("Detected", when)]
+            notifications.notify_async(title, message, kind="down", facts=facts)
+        else:
+            if len(group) == 1:
+                a = group[0]
+                title = f"{a['name']} has recovered"
+                message = a["detail"] or f"{a['name']} is answering again."
+                down_for = _down_for(a)
+                facts = [("Service", a["name"])] + ([("Down for", down_for)] if down_for else [])
+            else:
+                title = f"{len(group)} services have recovered"
+                lines = []
+                for a in group:
+                    down_for = _down_for(a)
+                    lines.append(f"- **{a['name']}**" + (f" — down for {down_for}" if down_for else ""))
+                message = "These are answering again:\n\n" + "\n".join(lines)
+                facts = [("Recovered", when)]
+            notifications.notify_async(title, message, kind="recovered", facts=facts)
 
 
 def _service_list_phrase(names):
@@ -133,7 +246,7 @@ def _process_maintenance_and_notify():
         listed = ", ".join(names)
         phrase = _service_list_phrase(names)
         verb = "is" if len(names) == 1 else "are"
-        notifications.notify_async(title, f"{listed}: {window_title}")
+        notifications.notify_async(f"{title}: {listed}", f"{listed}: {window_title}", kind="maintenance")
         # And the visitors who asked to hear about service events. Queued from this
         # background thread exactly as it would be from a request handler - the queue
         # is what keeps delivery off whichever thread noticed the event.
@@ -400,8 +513,9 @@ def _check_tls_certificates():
         if inside and not db.get_tls_alert_state(s["id"]):
             when = ("has expired" if expires <= datetime.now(timezone.utc)
                     else f"expires on {expires.date().isoformat()} ({days_left} day(s) left)")
-            notifications.notify_async("TLS certificate expiring",
-                                  f"The certificate for {s['name']} {when}.")
+            notifications.notify_async(f"TLS certificate for {s['name']} expiring",
+                                       f"The certificate for {s['name']} {when}.",
+                                       kind="warning")
         db.set_tls_alert_state(s["id"], inside)
     return checked
 
@@ -453,10 +567,14 @@ def _check_low_disk_space(snapshot):
         was_low = db.get_low_disk_alert_state(path)
         is_low = path in low_disks
         if is_low and not was_low:
-            notifications.notify_async("Low disk space",
-                                  f"{d['display_name']}: {d['percent']}% used ({d['free_gb']} GB free)")
+            notifications.notify_async(f"Low disk space on {d['display_name']}",
+                                       f"{d['display_name']}: {d['percent']}% used ({d['free_gb']} GB free)",
+                                       kind="warning",
+                                       facts=[("Disk", d["display_name"]), ("Used", f"{d['percent']}%"),
+                                              ("Free", f"{d['free_gb']} GB")])
         elif was_low and not is_low:
-            notifications.notify_async("Disk space back to normal", f"{d['display_name']} is no longer low on space.")
+            notifications.notify_async(f"Disk space back to normal on {d['display_name']}",
+                                       f"{d['display_name']} is no longer low on space.", kind="recovered")
         db.set_low_disk_alert_state(path, is_low)
 
 
@@ -565,6 +683,12 @@ def run_health_checks():
             _finish_health_cycle()
         except Exception:
             _logger.exception("health-check loop error")
+        # Outside the try above: an error late in the cycle must not hold back the
+        # alerts for services that already went down in it.
+        try:
+            _flush_incident_alerts()
+        except Exception:
+            _logger.exception("could not send this cycle's incident alerts")
         time.sleep(config.CHECK_INTERVAL_SECONDS)
 
 
@@ -591,11 +715,11 @@ def _handle_incident_lifecycle(service, previous_status, new_status):
                 service["id"], f"{service['name']} is unreachable", "investigating")
             db.create_incident_update(
                 incident_id, "Automatic health check could not reach this service.", "investigating")
-            notifications.notify_async("Incident opened", f"{service['name']} is unreachable.")
+            _queue_incident_alert("down", service["name"])
     elif new_status != "down" and previous_status == "down":
         incident = db.get_open_auto_incident_for_service(service["id"])
         if incident:
-            notifications.notify_async("Incident resolved", f"{service['name']} has recovered.")
+            _queue_incident_alert("recovered", service["name"], since=incident.get("started_at"))
             db.update_incident(incident["id"], {
                 "service_id": service["id"],
                 "title": incident["title"],
@@ -627,13 +751,13 @@ def _handle_integration_incident_lifecycle(integration, previous_reachable, new_
             db.create_incident_update(
                 incident_id, f"Automatic status check for '{integration['name']}' could not reach it.",
                 "investigating")
-            notifications.notify_async("Incident opened", f"{name}: status check '{integration['name']}' failed.")
+            _queue_incident_alert("down", name, f"its status check '{integration['name']}' failed")
     elif new_reachable is True and previous_reachable is False:
         incident = db.get_open_auto_incident_for_service(service_id)
         if incident:
             service = db.get_service(service_id)
             name = service["name"] if service else integration["name"]
-            notifications.notify_async("Incident resolved", f"{name} has recovered.")
+            _queue_incident_alert("recovered", name, since=incident.get("started_at"))
             db.update_incident(incident["id"], {
                 "service_id": service_id,
                 "title": incident["title"],

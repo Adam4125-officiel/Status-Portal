@@ -194,7 +194,7 @@ def _send_test_notification(user_id, channel):
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     ok, detail = user_notify.send_direct(
         user_id, channel, "Test notification",
-        f"This is a test notification from {site_name}, sent at {stamp}.")
+        f"This is a test notification from {site_name}, sent at {stamp}.", kind="test")
     label = "Discord DM" if channel == "discord" else "email"
     if ok:
         flash(f"Test {label} to {target['name']} sent." + (f" {detail}" if detail else ""),

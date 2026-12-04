@@ -12,17 +12,25 @@ the full feature list and integrations at a glance.
 - Backend: Python/Flask · Storage: SQLite (a single file, created automatically)
 - Automatic health checks per service, with auto-opened/resolved incidents, retries,
   a startup grace period, and a "slow" status tier
+- HTTP **or TCP-port** checks, daily **TLS certificate expiry** alerts, a 90-day uptime
+  strip per service, a daily database backup, and an optional outbound heartbeat so
+  something outside your machine notices if the portal itself goes quiet
 - Incidents and maintenance windows can each cover multiple services at once
 - Scheduled maintenance windows that flip services to "maintenance" and back automatically
 - **Scheduled tasks** admin page for the portal's own recurring background jobs
-- Optional **Jellyfin-backed visitor sign-in**, fully separate from the admin login,
-  with a personal account page (report history, admin replies, theme preference)
+- A single admin, plus optional **Jellyfin-backed visitor sign-in** fully separate from
+  the admin login, with a personal account page (report history, admin replies, theme
+  preference, request history)
 - **Unified search** across Jellyfin and Jellyseerr for signed-in visitors, with
   one-click requesting of anything not already in the library
 - Public **"Report a problem"** form, feeding an admin Reports page
-- Optional Discord/ntfy/**email** notifications, plus an optional Discord bot
-  (self-editing status message, `/snapshot` command, and a watchdog that reconnects
-  it by itself if the connection drops)
+- Optional Discord/ntfy/**email** notifications, coloured by what they're about, with
+  one alert (not one per service) when several services go down at once; plus an
+  optional Discord bot (a phone-friendly, self-editing status message, `/snapshot`
+  command, and a watchdog that reconnects it by itself if the connection drops)
+- **Markdown** everywhere you write (announcements, incidents, replies...), with GitHub-
+  style alerts (`> [!WARNING]`), rendered properly on the page, in emails and on Discord
+  — and **Preview** buttons to see each before you send
 - Optional **per-user notifications** (email + Discord DM) for signed-in visitors, and
   a **notification delegation API** so another app on your server can send through
   these same channels instead of building its own

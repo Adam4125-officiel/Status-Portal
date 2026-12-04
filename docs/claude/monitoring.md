@@ -92,3 +92,10 @@
   and it logs only the exception type, never the URL: heartbeat URLs carry a secret
   token. The ping goes at the *end* of the try block on purpose - a cycle that raised
   sends no heartbeat, which is what lets the external monitor notice.
+
+- **An integration's status fetch uses its linked service's retry settings**
+  (`health._fetch_integration_entry(integ, retry)`). The integration feeds both
+  `api_health_mode` and its own auto-incident, so a single unretried failure there used to
+  bypass the retries configured on the service (`docs/HISTORY.md` -> "Retries that only
+  covered half the check"). Anything new that can mark a service down or open an
+  incident must respect the same two fields.

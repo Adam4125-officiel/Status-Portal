@@ -141,8 +141,8 @@ def test_send_route_dispatches_discord_in_the_background(client, monkeypatch):
     released = threading.Event()
     calls = []
 
-    def _slow_send(channel_id, text):
-        calls.append((channel_id, text))
+    def _slow_send(channel_id, text, embed=None, links=None):
+        calls.append((channel_id, embed))
         released.wait(timeout=2)
         return True, ""
 
@@ -157,13 +157,15 @@ def test_send_route_dispatches_discord_in_the_background(client, monkeypatch):
     deadline = time.time() + 2
     while not calls and time.time() < deadline:
         time.sleep(0.01)
-    assert calls == [("555", "**Heads up**\nDoing maintenance.")]
+    assert len(calls) == 1 and calls[0][0] == "555"
+    assert calls[0][1]["title"] == "📣 Heads up"
+    assert calls[0][1]["description"] == "Doing maintenance."
 
 
 def test_send_route_records_success_after_discord_post_completes(client, monkeypatch):
     import time
     db.set_setting("discordbot_announcement_channel_id", "555")
-    monkeypatch.setattr(discord_bot, "send_channel_message", lambda cid, text: (True, ""))
+    monkeypatch.setattr(discord_bot, "send_channel_message", lambda cid, text, **kw: (True, ""))
     aid = db.create_announcement({"title": "Heads up", "message": "test"})
     _login(client)
     client.post(f"/admin/announcements/{aid}/send", data={"channels": "discord"})

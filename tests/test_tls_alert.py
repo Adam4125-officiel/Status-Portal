@@ -21,7 +21,7 @@ def notified(monkeypatch):
     calls = []
     # notify_async, captured synchronously: health sends everything off the check thread.
     monkeypatch.setattr(health_module.notifications, "notify_async",
-                        lambda title, msg: calls.append((title, msg)))
+                        lambda title, msg, **kw: calls.append((title, msg)))
     return calls
 
 
@@ -36,7 +36,7 @@ def test_warns_once_per_crossing_and_again_after_renewal(isolated_db, notified, 
 
     health_module._check_tls_certificates()
     health_module._check_tls_certificates()
-    assert [c[0] for c in notified] == ["TLS certificate expiring"]
+    assert [c[0] for c in notified] == ["TLS certificate for Wiki expiring"]
     assert "Wiki" in notified[0][1]
     assert db.get_tls_expiry(sid) != ""
 
