@@ -33,8 +33,9 @@ def test_notify_sends_discord_payload(monkeypatch):
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert args[0] == "https://discord.example/webhook"
-    assert "Incident opened" in kwargs["json"]["content"]
-    assert "Jellyfin is unreachable." in kwargs["json"]["content"]
+    embed = kwargs["json"]["embeds"][0]
+    assert "Incident opened" in embed["title"]
+    assert "Jellyfin is unreachable." in embed["description"]
 
 
 def test_notify_sends_ntfy_payload(monkeypatch):
@@ -506,7 +507,23 @@ def test_every_other_webhook_post_is_unchanged(monkeypatch):
     calls = []
     monkeypatch.setattr(notifications.requests, "post", lambda *a, **k: calls.append(k))
     notifications.notify("Incident opened", "Jellyfin is down")
-    assert calls[0]["json"] == {"content": "**Incident opened**\nJellyfin is down"}
+    assert set(calls[0]["json"]) == {"embeds"}
+
+
+def test_webhook_alerts_are_coloured_embeds_with_facts(isolated_db, monkeypatch):
+    _no_email(monkeypatch)
+    monkeypatch.setattr(config, "DISCORD_WEBHOOK_URL", "https://discord.example/webhook")
+    monkeypatch.setattr(config, "NTFY_URL", "")
+    db.set_setting("public_url", "https://status.example")
+    calls = []
+    monkeypatch.setattr(notifications.requests, "post", lambda *a, **k: calls.append(k))
+    notifications.notify("Jellyfin is down", "**Jellyfin** is unreachable.", kind="down",
+                         facts=[("Service", "Jellyfin")])
+    embed = calls[0]["json"]["embeds"][0]
+    assert embed["color"] == 0xED4245 and embed["title"] == "🔴 Jellyfin is down"
+    assert embed["description"] == "**Jellyfin** is unreachable."
+    assert embed["fields"] == [{"name": "Service", "value": "Jellyfin", "inline": True}]
+    assert embed["url"] == "https://status.example/"
 
 
 def test_starttls_verifies_certificate_and_hostname_by_default(monkeypatch):

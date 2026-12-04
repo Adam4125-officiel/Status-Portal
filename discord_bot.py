@@ -20,9 +20,11 @@ raise merely from being imported.
 """
 import asyncio
 import logging
+import platform
 import re
 import threading
 import time
+from datetime import datetime, timezone
 
 import config
 import db
@@ -250,8 +252,25 @@ def broadcast_dm(text, user_ids=None):
     return sent, failures
 
 
-def send_channel_message(channel_id, text):
+def announcement_embed(title, message, tone=None, site_name=None, base_url=""):
+    """An announcement as an embed dict (Embed.from_dict shape): coloured by the
+    announcement's type, Markdown rendered for Discord. Pure - no discord.py needed."""
+    import markdown_render
+    import message_style
+    style = message_style.kind_for("announcement", tone)
+    return {
+        "title": f"📣 {title}"[:256],
+        "description": markdown_render.to_discord(message, base_url)[:4000],
+        "color": style.discord,
+        "footer": {"text": f"{site_name or db.get_setting('site_name', 'Server')} · Announcement"[:200]},
+    }
+
+
+def send_channel_message(channel_id, text, embed=None, links=None):
     """Posts one message to one channel. Returns (ok, error) - never raises.
+
+    `embed` is a dict in discord.Embed.from_dict() shape and `links` a list of
+    (label, url) link buttons; with either, `text` may be empty.
 
     Same asyncio.run_coroutine_threadsafe bridge as send_dm(), for the same reason: an
     admin action decides to post from outside the bot's own event loop, not from inside
@@ -271,7 +290,19 @@ def send_channel_message(channel_id, text):
 
     async def _deliver():
         channel = client.get_channel(int(channel_id)) or await client.fetch_channel(int(channel_id))
-        await channel.send(text)
+        if not embed and not links:
+            await channel.send(text)
+            return
+        kwargs = {}
+        if embed:
+            kwargs["embed"] = discord.Embed.from_dict(embed)
+        if links:
+            # Built here, inside the bot's loop: a View needs a running event loop.
+            view = discord.ui.View(timeout=None)
+            for label, url in links[:5]:
+                view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=url))
+            kwargs["view"] = view
+        await channel.send(content=text or None, **kwargs)
 
     try:
         asyncio.run_coroutine_threadsafe(_deliver(), loop).result(timeout=DM_TIMEOUT_SECONDS)
@@ -313,102 +344,263 @@ def sanitize_command_name(raw):
     return name[:32] or "status"
 
 
-def _resource_lines(toggles):
-    if not any(toggles.values()):
-        return []
+# ---------------------------------------------------------------------------
+# The /status message (2.1.0 layout)
+# ---------------------------------------------------------------------------
+# Read on phones first: short lines, problems on top, every healthy service still
+# listed (asked for explicitly - "show what's up even when something is down"),
+# services excluded from the overall status in their own "Not counted" group so the
+# headline never contradicts a red dot right under it, and Discord timestamps
+# (<t:...:R>) so every reader sees their own time zone and a live "12 minutes ago".
+_DISK_TEMP_HOT_C = 50
+_GPU_TEMP_HOT_C = 80
+_USAGE_WARN_PERCENT = 90
+_BAR_WIDTH = 10
+_VM_ICON = {"running": "🟢", "off": "⚫"}
+
+
+def _epoch(iso):
+    """Seconds since the epoch for a stored timestamp, or None. A value with no
+    offset (a datetime-local field: maintenance windows) is UTC, as everywhere else."""
+    if not iso:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
+
+
+def _when(iso, style="R"):
+    """A Discord timestamp tag: rendered by each reader's own client, in their own
+    time zone and language. Falls back to the raw text if it can't be parsed."""
+    epoch = _epoch(iso)
+    if epoch is None:
+        return str(iso or "")[:16].replace("T", " ")
+    return f"<t:{epoch}:{style}>"
+
+
+def _service_link(service, links_by_service):
+    """A service's name, linked to where it lives: its own URL, else its first extra
+    link. One link per name - the old "(Open, Web, Stats)" tail made every line wrap
+    on a phone."""
+    url = service.get("url") or next((l["url"] for l in links_by_service.get(service["id"], [])), "")
+    name = _escape_md(service["name"])
+    return f"[{name}]({url})" if url.startswith(("http://", "https://")) else name
+
+
+def _escape_md(text):
+    return re.sub(r"([\\*_~`|\[\]])", r"\\\1", str(text))
+
+
+def _headline(counted):
+    """"✅ All services up", "🔴 Sonarr is down", "🔴 1 service down · 1 slow"."""
+    groups = [(status, [s for s in counted if s["status"] == status])
+              for status in ("down", "degraded", "slow")]
+    groups = [(status, group) for status, group in groups if group]
+    if not groups:
+        if any(s["status"] == "maintenance" for s in counted):
+            return "🛠 Maintenance in progress"
+        return "✅ All services up"
+    icon = STATUS_ICON[groups[0][0]]
+    if len(groups) == 1 and len(groups[0][1]) == 1:
+        status, (service,) = groups[0]
+        return f"{icon} {service['name']} is {status}"
+    parts = []
+    for n, (status, group) in enumerate(groups):
+        noun = (" service" if len(group) == 1 else " services") if n == 0 else ""
+        parts.append(f"{len(group)}{noun} {status}")
+    return f"{icon} " + " · ".join(parts)
+
+
+def _problem_line(service, links_by_service, open_incident):
+    icon = STATUS_ICON.get(service["status"], "⚪")
+    line = f"{icon} **{_service_link(service, links_by_service)}** — {STATUS_LABEL.get(service['status'], service['status']).lower()}"
+    if service["status"] == "down" and open_incident:
+        line += f" since {_when(open_incident['started_at'])}"
+    elif service["status"] == "slow" and service.get("response_ms"):
+        line += f" ({service['response_ms'] / 1000:.1f} s)"
+    return line
+
+
+def _two_columns(lines):
+    half = (len(lines) + 1) // 2
+    return lines[:half], lines[half:]
+
+
+def _bar(percent):
+    try:
+        filled = max(0, min(_BAR_WIDTH, round(float(percent) / 100 * _BAR_WIDTH)))
+    except (TypeError, ValueError):
+        filled = 0
+    return "█" * filled + "░" * (_BAR_WIDTH - filled)
+
+
+def _disk_label(disk):
+    """'Jeux D:' rather than 'Jeux (D:\\)' - short enough for a phone's code block."""
+    path = str(disk.get("path") or disk.get("display_name") or "").rstrip("\\/") or "/"
+    label = (disk.get("label") or "").strip()
+    text = f"{label} {path}" if label and label != path else path
+    return text if len(text) <= 9 else text[:8] + "…"
+
+
+def _gb(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "?"
+    return f"{value / 1024:.1f}T" if value >= 1000 else f"{value:.0f}G"
+
+
+def _resource_block(toggles):
+    """The server-resources code block: one aligned line per metric, a warning mark
+    at the *end* of a line (so it can't break the alignment) when usage is high or a
+    temperature hot. Read/write rates are left out on purpose: almost always 0.0 and
+    the main cause of lines wrapping on a phone."""
+    if not any(v for k, v in toggles.items() if k != "vms"):
+        return None
     try:
         snap = monitoring.get_resource_snapshot()
     except Exception:
-        return []
-    lines = []
+        return None
+    rows = []
+
+    def row(label, percent, extra="", warn=False):
+        pct = f"{float(percent):3.0f}%" if percent is not None else "  ?%"
+        rows.append(f"{label:<9} {_bar(percent or 0)} {pct}" + (f" {extra}" if extra else "")
+                    + (" ⚠" if warn else ""))
+
     if toggles.get("cpu"):
-        cpu_line = f"CPU: {snap['cpu_percent']}%"
-        if snap.get("cpu_temp_c") is not None:
-            cpu_line += f", {snap['cpu_temp_c']}°C"
-        lines.append(cpu_line)
+        temp = snap.get("cpu_temp_c")
+        row("CPU", snap.get("cpu_percent"), f"{temp:.0f}°C" if temp is not None else "",
+            warn=(snap.get("cpu_percent") or 0) >= _USAGE_WARN_PERCENT)
     if toggles.get("memory"):
-        lines.append(f"RAM: {snap['mem_used_gb']}/{snap['mem_total_gb']} GB ({snap['mem_percent']}%)")
-    if toggles.get("disks"):
-        for d in snap["disks"]:
-            line = f"💽 {d['display_name']}: {d['percent']}% used, {d['free_gb']} GB free"
-            if d.get("temp_c") is not None:
-                line += f", {d['temp_c']}°C"
-            if d.get("io"):
-                line += f" (Read: {d['io']['read_mb_s']} Write: {d['io']['write_mb_s']} MB/s)"
-            lines.append(line)
-    if toggles.get("network") and snap["network"]:
-        lines.append(f"Network: Down {snap['network']['down_mb_s']} MB/s, Up {snap['network']['up_mb_s']} MB/s")
+        row("RAM", snap.get("mem_percent"),
+            f"{snap.get('mem_used_gb', 0):.0f}/{snap.get('mem_total_gb', 0):.0f}G",
+            warn=(snap.get("mem_percent") or 0) >= _USAGE_WARN_PERCENT)
     if toggles.get("gpu"):
-        for g in snap["gpus"]:
-            line = f"🎮 {g['name']}: {g['util_percent']}%, {g['mem_used_gb']}/{g['mem_total_gb']} GB"
-            if g.get("temp_c") is not None:
-                line += f", {g['temp_c']}°C"
-            lines.append(line)
-    if toggles.get("vms"):
-        for vm in monitoring.get_cached_vm_snapshot():
-            lines.append(f"🖥 {vm['name']}: {vm['state']}")
-    return lines
+        for g in snap.get("gpus") or []:
+            temp = g.get("temp_c")
+            hot = temp is not None and temp >= _GPU_TEMP_HOT_C
+            row("GPU", g.get("util_percent"), f"{temp:.0f}°C" if temp is not None else "", warn=hot)
+    if toggles.get("disks"):
+        for d in snap.get("disks") or []:
+            temp = d.get("temp_c")
+            hot = temp is not None and temp >= _DISK_TEMP_HOT_C
+            extra = f"{_gb(d.get('free_gb'))} free" + (f" {temp:.0f}°C" if hot else "")
+            row(_disk_label(d), d.get("percent"), extra,
+                warn=hot or (d.get("percent") or 0) >= _USAGE_WARN_PERCENT)
+    if toggles.get("network") and snap.get("network"):
+        net = snap["network"]
+        rows.append(f"{'Net':<9} ↓ {net.get('down_mb_s', 0)}  ↑ {net.get('up_mb_s', 0)} MB/s")
+    if not rows:
+        return None
+    return "```\n" + "\n".join(rows) + "\n```"
+
+
+def _vm_line(vms):
+    """'🟢 BR-2 · ⚫ VM-1' - with the prefix every VM shares ("Adam4125-") taken off."""
+    names = [vm["name"] for vm in vms]
+    prefix = ""
+    if len(names) > 1:
+        common = names[0]
+        for name in names[1:]:
+            while not name.startswith(common):
+                common = common[:-1]
+        cut = common.rfind("-")
+        prefix = common[:cut + 1] if cut > 0 else ""
+    parts = []
+    for vm in vms:
+        state = str(vm.get("state", "")).lower()
+        icon = _VM_ICON.get(state, "🟡")
+        parts.append(f"{icon} {_escape_md(vm['name'][len(prefix):] or vm['name'])}")
+    return " · ".join(parts)
+
+
+def _announcement_preview(announcement, base_url):
+    """First line of an announcement, Markdown rendered for Discord, plus a link to the
+    page for the rest."""
+    import markdown_render  # local: keeps this module's import light for the bot thread
+    text = markdown_render.to_discord(announcement["message"], base_url)
+    first = next((line.strip("> ").strip() for line in text.splitlines() if line.strip("> ").strip()), "")
+    if len(first) > 140:
+        first = first[:139].rstrip() + "…"
+    more = f" [Read more]({base_url}/)" if base_url and (len(text) > len(first) + 2) else ""
+    return f"📣 **{_escape_md(announcement['title'])}**\n{first}{more}"
 
 
 def build_status_data(include):
     """Pure and side-effect free (no discord.py dependency, no network calls beyond
     the local psutil/PowerShell reads already used elsewhere) so it's cheaply
     testable on its own - given the same DB/system state, always builds the same
-    data, regardless of how it's ultimately rendered."""
+    data, regardless of how it's ultimately rendered.
+
+    `sections` are the status embed's fields, as (heading, lines, inline). The
+    resources go in a second embed (`resources`), and `links` become buttons."""
     site_name = db.get_setting("site_name", "Server")
+    base_url = db.public_url()
     services = db.list_services()
+    counted = [s for s in services if not s.get("ignore_in_overall_status")]
+    not_counted = [s for s in services if s.get("ignore_in_overall_status")]
     overall = _overall_status(services)
     sections = []
+    links_by_service = db.list_service_links_for_services([s["id"] for s in services]) if services else {}
 
     if include.get("services") and services:
-        lines = []
-        links_by_service = db.list_service_links_for_services([s["id"] for s in services])
-        for s in services:
-            line = (f"{STATUS_ICON.get(s['status'], '⚪')} **{s['name']}** — "
-                    f"{STATUS_LABEL.get(s['status'], s['status'])}")
-            all_links = ([("Open", s["url"])] if s.get("url") else []) + \
-                [(l["label"], l["url"]) for l in links_by_service[s["id"]]]
-            if all_links:
-                line += " (" + ", ".join(f"[{label}]({url})" for label, url in all_links) + ")"
-            lines.append(line)
-        sections.append(("Services", lines))
-
-    if include.get("maintenance"):
-        windows = db.list_public_maintenance_windows()
-        if windows:
-            lines = []
-            for w in windows:
-                state = "in progress" if w["applied"] else "scheduled"
-                lines.append(f"🛠 **{w['service_names']}**: {w['title']} ({state}, "
-                              f"{w['starts_at'][:16]} → {w['ends_at'][:16]} UTC)")
-            sections.append(("Scheduled maintenance", lines))
+        attention = [s for s in counted if s["status"] != "operational"]
+        healthy = [s for s in counted if s["status"] == "operational"]
+        if attention:
+            lines = [_problem_line(s, links_by_service,
+                                   db.get_open_auto_incident_for_service(s["id"]) if s["status"] == "down" else None)
+                     for s in attention]
+            sections.append(("Needs attention", lines, False))
+        if healthy:
+            entries = [f"{STATUS_ICON['operational']} {_service_link(s, links_by_service)}" for s in healthy]
+            left, right = _two_columns(entries)
+            heading = "Everything else" if attention else "Services"
+            sections.append((heading, left, True))
+            if right:
+                sections.append(("\u200b", right, True))
+        if not_counted:
+            sections.append(("Not counted", [" · ".join(
+                f"{STATUS_ICON.get(s['status'], '⚪')} {_service_link(s, links_by_service)}"
+                for s in not_counted)], False))
 
     if include.get("incidents"):
         # Any still-open incident, uncapped and separate from the "recent" list below
         # - a long-running incident shouldn't silently scroll out of the summary just
         # because newer (already-resolved) incidents pushed it past a 5-item cap.
         open_incidents = [i for i in db.list_incidents(limit=20) if i["status"] != "resolved"]
-        if open_incidents:
-            lines = [f"🚨 [{i['status']}] {i['title']}" for i in open_incidents]
-            sections.append(("Active incident(s)", lines))
-        # Resolved only, and filtered before capping to 5 - an incident moves here
-        # once it's resolved, not while it's still open (it's already shown above,
-        # in "Active incident(s)"); filtering after a limit=5 fetch could let
-        # currently-open incidents crowd out older resolved ones from this list.
-        incidents = [i for i in db.list_incidents(limit=20) if i["status"] == "resolved"][:5]
-        if incidents:
-            lines = [f"• [{i['status']}] {i['title']}" for i in incidents]
-            sections.append(("Recent incidents", lines))
+        for i in open_incidents:
+            services_part = f" · {i['service_names']}" if i.get("service_names") else ""
+            sections.append((f"🚨 {i['title']}"[:256],
+                             [f"{i['status'].capitalize()}{services_part} · opened {_when(i['started_at'])}"],
+                             False))
+        # Resolved only, and filtered before capping - an incident moves here once
+        # it's resolved, not while it's still open (it's already shown above).
+        recent = [i for i in db.list_incidents(limit=20) if i["status"] == "resolved"][:5]
+        if recent:
+            lines = []
+            for i in recent:
+                line = f"{_escape_md(i['title'])} · {_when(i.get('resolved_at') or i['started_at'])}"
+                start, end = _epoch(i["started_at"]), _epoch(i.get("resolved_at"))
+                if start and end and end >= start:
+                    line += f" · {_short_duration(end - start)}"
+                lines.append(line)
+            sections.append(("Recent incidents", lines, False))
+
+    if include.get("maintenance"):
+        for w in db.list_public_maintenance_windows():
+            state = (f"in progress, ends {_when(w['ends_at'])}" if w["applied"]
+                     else f"{_when(w['starts_at'], 'f')} → {_when(w['ends_at'], 't')} · {_when(w['starts_at'])}")
+            sections.append((f"🛠 {'Maintenance' if w['applied'] else 'Upcoming maintenance'}",
+                             [f"**{_escape_md(w['title'])}** · {w['service_names']}", state], False))
 
     if include.get("announcements"):
-        announcements = db.list_active_announcements(limit=3)
-        if announcements:
-            lines = [f"📣 **{a['title']}**: {a['message']}" for a in announcements]
-            sections.append(("Announcements", lines))
-
-    resource_lines = _resource_lines(include.get("resources") or {})
-    if resource_lines:
-        sections.append(("Resources", resource_lines))
+        for a in db.list_active_announcements(limit=3):
+            sections.append(("\u200b", [_announcement_preview(a, base_url)], False))
 
     if include.get("highload"):
         try:
@@ -416,9 +608,32 @@ def build_status_data(include):
         except Exception:
             high_load = {"active": False, "reasons": []}
         if high_load["active"]:
-            sections.append(("High load", [f"⚠ {r}" for r in high_load["reasons"]]))
+            sections.append(("High load", [f"⚠ {r}" for r in high_load["reasons"]], False))
 
-    return {"site_name": site_name, "overall": overall, "sections": sections}
+    toggles = include.get("resources") or {}
+    resources = None
+    block = _resource_block(toggles)
+    vms = monitoring.get_cached_vm_snapshot() if toggles.get("vms") else []
+    if block or vms:
+        resources = {"title": f"🖥 {platform.node() or 'Server'}", "block": block,
+                     "vms": _vm_line(vms) if vms else None}
+
+    summary = f"{sum(1 for s in counted if s['status'] == 'operational')} of {len(counted)} up" if counted else ""
+    links = []
+    if base_url:
+        links.append(("Status page", f"{base_url}/"))
+        links.append(("Report a problem", f"{base_url}/report"))
+    return {"site_name": site_name, "overall": overall, "headline": _headline(counted),
+            "summary": summary, "updated": int(time.time()), "sections": sections,
+            "resources": resources, "links": links}
+
+
+def _short_duration(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{max(minutes, 1)} min"
+    hours = minutes // 60
+    return f"{hours} h" if hours < 48 else f"{hours // 24} days"
 
 
 def build_snapshot_data():
@@ -484,24 +699,68 @@ def _truncate(text, limit):
     return text[:limit - 1].rstrip() + "…"
 
 
-def build_embed(discord_module, data):
-    """The only function in this module that touches discord.py types directly -
-    takes the already-imported module as a parameter (see _make_client_class)
-    rather than importing it itself, so the rest of this file stays free of a hard
-    dependency on the optional package."""
+# Discord's own limits: 25 fields, 256-char names, 1024-char values, 6000 in all.
+_EMBED_TOTAL_LIMIT = 5800
+
+
+def build_embeds(discord_module, data):
+    """The only function in this module that touches discord.py's embed types -
+    takes the already-imported module as a parameter (see _make_client_class) rather
+    than importing it itself, so the rest of this file stays free of a hard
+    dependency on the optional package.
+
+    Two embeds: the status (coloured by the overall status) and, when any resource is
+    switched on, the server's resources in a neutral grey one underneath."""
     color = getattr(discord_module.Color, _EMBED_COLOR_NAME.get(data["overall"], "green"))()
-    embed = discord_module.Embed(
-        title=f"{data['site_name']} Status",
-        description=PRESENCE_TEXT.get(data["overall"], data["overall"]),
-        color=color,
-    )
-    for heading, lines in data["sections"]:
-        embed.add_field(name=heading, value=_truncate("\n".join(lines), 1024), inline=False)
+    description = " · ".join(p for p in (data["site_name"], data["summary"],
+                                         f"updated <t:{data['updated']}:R>") if p)
+    embed = discord_module.Embed(title=_truncate(data["headline"], 256),
+                                 description=description, color=color)
+    used = len(embed.title) + len(description)
+    for heading, lines, inline in data["sections"][:24]:
+        value = _truncate("\n".join(lines), 1024) or "\u200b"
+        name = _truncate(heading, 256)
+        if used + len(name) + len(value) > _EMBED_TOTAL_LIMIT:
+            embed.add_field(name="…", value="More on the status page.", inline=False)
+            break
+        embed.add_field(name=name, value=value, inline=inline)
+        used += len(name) + len(value)
     if not data["sections"]:
         embed.add_field(name="Nothing to show", value="Check what's included in /admin/discord-bot.", inline=False)
-    embed.set_footer(text="Last updated")
+    embed.set_footer(text="Updated")
     embed.timestamp = discord_module.utils.utcnow()
-    return embed
+    embeds = [embed]
+
+    resources = data.get("resources")
+    if resources:
+        extra = discord_module.Embed(title=_truncate(resources["title"], 256),
+                                     color=discord_module.Color.dark_grey())
+        if resources.get("block"):
+            extra.description = _truncate(resources["block"], 4000)
+            if not extra.description.endswith("```"):
+                extra.description = extra.description.rstrip("…") + "\n```"
+        if resources.get("vms"):
+            extra.add_field(name="VMs", value=_truncate(resources["vms"], 1024), inline=False)
+        embeds.append(extra)
+    return embeds
+
+
+def build_embed(discord_module, data):
+    """The status embed alone (first of build_embeds())."""
+    return build_embeds(discord_module, data)[0]
+
+
+def build_view(discord_module, data):
+    """Link buttons under the message (status page, report a problem) - only when the
+    public address is set. Link buttons need no interaction handling, so nothing has
+    to survive a restart for them to keep working. None when there are none."""
+    if not data.get("links"):
+        return None
+    view = discord_module.ui.View(timeout=None)
+    for label, url in data["links"][:5]:
+        view.add_item(discord_module.ui.Button(style=discord_module.ButtonStyle.link,
+                                               label=label, url=url))
+    return view
 
 
 # ---------------------------------------------------------------------------
@@ -620,8 +879,10 @@ def _make_client_class(discord, app_commands, tasks):
             async def status_command(interaction):
                 if not await self._check_command_authorized(interaction, command_name):
                     return
-                embed = build_embed(discord, await _off_loop(_status_payload))
-                await interaction.response.send_message(embed=embed)
+                data = await _off_loop(_status_payload)
+                view = build_view(discord, data)
+                kwargs = {"view": view} if view else {}
+                await interaction.response.send_message(embeds=build_embeds(discord, data), **kwargs)
                 sent = await interaction.original_response()
                 await _off_loop(db.set_discord_status_message, interaction.channel_id, sent.id)
 
@@ -741,7 +1002,7 @@ def _make_client_class(discord, app_commands, tasks):
             # see _edit_tracked_status_message() below for what actually decides that.
             return self.get_channel(channel_id) or await self.fetch_channel(channel_id)
 
-        async def _edit_tracked_status_message(self, channel_id, message_id, embed):
+        async def _edit_tracked_status_message(self, channel_id, message_id, embeds, view=None):
             """Edits one tracked /status message, retrying a couple of times on a
             transient failure before giving up for this cycle - added 2026-08-10
             after a real reliability bug: any exception at all (a slow/timed-out
@@ -759,7 +1020,9 @@ def _make_client_class(discord, app_commands, tasks):
                 try:
                     channel = await self._fetch_channel(channel_id)
                     msg = await channel.fetch_message(message_id)
-                    await msg.edit(embed=embed)
+                    # view=None on purpose when there are no links: it removes buttons
+                    # left from before the public address was cleared.
+                    await msg.edit(embeds=embeds, view=view)
                     return
                 except (discord.NotFound, discord.Forbidden):
                     await _off_loop(db.delete_discord_status_message, channel_id)
@@ -781,9 +1044,10 @@ def _make_client_class(discord, app_commands, tasks):
                         name=PRESENCE_TEXT.get(payload["status"]["overall"],
                                                 payload["status"]["overall"])))
                 if payload["command_enabled"]:
-                    embed = build_embed(discord, payload["status"])
+                    embeds = build_embeds(discord, payload["status"])
+                    view = build_view(discord, payload["status"])
                     for channel_id, message_id in payload["tracked"]:
-                        await self._edit_tracked_status_message(channel_id, message_id, embed)
+                        await self._edit_tracked_status_message(channel_id, message_id, embeds, view)
             except Exception:
                 _logger.exception("refresh loop error")
 

@@ -32,6 +32,7 @@ import requests
 import db
 import discord_bot
 import integrations
+import markdown_render
 import notifications
 import scheduler
 
@@ -458,6 +459,13 @@ scheduler.register(
 # own hard timeouts, so this is bounded, and the admin gets the real error back
 # ("Discord refused the DM...") instead of a queued row they'd have to go check.
 # ---------------------------------------------------------------------------
+def _dm_text(subject, body):
+    """A DM: bold subject line, then the Markdown body in Discord's dialect (alerts
+    become quotes, relative links absolute), capped at Discord's 2000 characters."""
+    text = f"**{subject}**\n{markdown_render.to_discord(body, db.public_url())}"
+    return text if len(text) <= 2000 else text[:1999] + "…"
+
+
 def send_direct(user_id, channel, subject, body, kind="message"):
     """Sends one message to one person on one channel right now. Returns (ok, detail).
 
@@ -467,7 +475,7 @@ def send_direct(user_id, channel, subject, body, kind="message"):
     if channel == "discord":
         if not discord_id:
             return False, "This person has no Discord ID on file."
-        return discord_bot.send_dm(discord_id, f"**{subject}**\n{body}")
+        return discord_bot.send_dm(discord_id, _dm_text(subject, body))
     if channel == "email":
         if not email:
             return False, "This person has no email address on file."
@@ -520,7 +528,7 @@ def deliver(row):
 
     delivered, errors = [], []
     if send_discord:
-        ok, error = discord_bot.send_dm(discord_id, f"**{row['subject']}**\n{row['body']}")
+        ok, error = discord_bot.send_dm(discord_id, _dm_text(row["subject"], row["body"]))
         delivered.append("discord") if ok else errors.append(f"discord: {error}")
     if send_email:
         kind, action = EVENT_EMAIL_STYLE.get(row["event"], ("info", None))

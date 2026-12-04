@@ -157,7 +157,7 @@ def test_slash_command_allows_whitelisted_channel(isolated_db):
     asyncio.run(command.callback(interaction))
 
     args, kwargs = interaction.response.send_message.call_args
-    assert "embed" in kwargs
+    assert "embeds" in kwargs
 
 
 def test_overall_status_ranks_slow_between_operational_and_degraded():
@@ -177,6 +177,18 @@ def test_slow_status_has_full_display_plumbing():
         assert "slow" in table
 
 
+def _sections(data):
+    return {heading: lines for heading, lines, _inline in data["sections"]}
+
+
+def _all_lines(data):
+    return "\n".join(line for _h, lines, _i in data["sections"] for line in lines)
+
+
+_NOTHING = {"services": False, "incidents": False, "announcements": False,
+            "maintenance": False, "resources": {}}
+
+
 def test_build_status_data_respects_include_toggles(isolated_db):
     db.create_incident({"title": "Test outage", "status": "investigating"})
     db.create_incident({"title": "Old outage", "status": "resolved"})
@@ -185,86 +197,148 @@ def test_build_status_data_respects_include_toggles(isolated_db):
     everything_on = {"services": True, "incidents": True, "announcements": True,
                       "maintenance": True, "resources": {}}
     data = discord_bot.build_status_data(everything_on)
-    headings = [h for h, _ in data["sections"]]
-    assert "Services" in headings
-    assert "Active incident(s)" in headings  # still-open ("investigating") incident
-    assert "Recent incidents" in headings  # only the already-resolved one
-    assert "Announcements" in headings
-    joined = "\n".join(line for _, lines in data["sections"] for line in lines)
-    assert "Jellyfin" in joined and "Test outage" in joined and "Heads up" in joined
-    assert dict(data["sections"])["Recent incidents"] == ["• [resolved] Old outage"]
+    sections = _sections(data)
+    assert "Services" in sections
+    assert "🚨 Test outage" in sections  # still-open ("investigating") incident
+    assert any("Old outage" in line for line in sections["Recent incidents"])  # resolved only
+    joined = _all_lines(data)
+    assert "Jellyfin" in joined and "Heads up" in joined and "Doing work tonight." in joined
 
 
 def test_build_status_data_active_incident_disappears_once_resolved(isolated_db):
     db.create_incident({"title": "Test outage", "status": "investigating"})
     incident = db.list_incidents()[0]
-    include = {"services": False, "incidents": True, "announcements": False,
-               "maintenance": False, "resources": {}}
+    include = dict(_NOTHING, incidents=True)
 
     data = discord_bot.build_status_data(include)
-    assert dict(data["sections"])["Active incident(s)"] == ["🚨 [investigating] Test outage"]
+    assert _sections(data)["🚨 Test outage"][0].startswith("Investigating · opened <t:")
 
     db.update_incident(incident["id"], {"title": "Test outage", "status": "resolved"})
     data = discord_bot.build_status_data(include)
-    assert "Active incident(s)" not in dict(data["sections"])
+    assert "🚨 Test outage" not in _sections(data)
 
 
 def test_build_status_data_open_incident_not_in_recents(isolated_db):
-    """Regression test: an open incident used to appear in both "Active incident(s)"
-    and "Recent incidents" (the latter was every incident regardless of status) -
-    it should only ever move to "recents" once resolved."""
+    """Regression test: an open incident used to appear in both the open list and
+    "Recent incidents" - it should only ever move to "recents" once resolved."""
     db.create_incident({"title": "Ongoing outage", "status": "investigating"})
-    include = {"services": False, "incidents": True, "announcements": False,
-               "maintenance": False, "resources": {}}
-
-    data = discord_bot.build_status_data(include)
-    sections = dict(data["sections"])
-    assert sections["Active incident(s)"] == ["🚨 [investigating] Ongoing outage"]
+    data = discord_bot.build_status_data(dict(_NOTHING, incidents=True))
+    sections = _sections(data)
+    assert "🚨 Ongoing outage" in sections
     assert "Recent incidents" not in sections
 
 
-def test_build_status_data_includes_service_links(isolated_db):
+def test_service_names_link_to_the_service(isolated_db):
     service = db.list_services()[0]
     db.replace_service_links(service["id"], [("Tailscale", "https://ts.example/jellyfin")])
-    include = {"services": True, "incidents": False, "announcements": False,
-               "maintenance": False, "resources": {}}
-    data = discord_bot.build_status_data(include)
-    service_lines = dict(data["sections"])["Services"]
-    assert any("[Tailscale](https://ts.example/jellyfin)" in line for line in service_lines)
+    data = discord_bot.build_status_data(dict(_NOTHING, services=True))
+    joined = _all_lines(data)
+    if service.get("url"):
+        assert f"[{service['name']}]({service['url']})" in joined
+    else:
+        assert f"[{service['name']}](https://ts.example/jellyfin)" in joined
+
+
+def test_problems_go_on_top_and_healthy_services_stay_listed(isolated_db):
+    """Asked for explicitly: when something breaks, the services that are fine are
+    still shown, in their own group under the problem."""
+    for name, status in (("Sonarr", "down"), ("Radarr", "operational"), ("Seerr", "slow")):
+        db.create_service({"name": name, "url": "", "status": status, "manual_override": 1})
+    data = discord_bot.build_status_data(dict(_NOTHING, services=True))
+    sections = _sections(data)
+    attention = "\n".join(sections["Needs attention"])
+    assert "Sonarr" in attention and "Seerr" in attention
+    healthy = "\n".join(sections["Everything else"] + sections.get("\u200b", []))
+    assert "Radarr" in healthy and "Sonarr" not in healthy
+    assert data["headline"] == "🔴 1 service down · 1 slow"
+
+
+def test_services_excluded_from_the_overall_status_get_their_own_group(isolated_db):
+    """Otherwise "All services up" sits right above red dots, which reads as a lie."""
+    db.create_service({"name": "ControlR", "url": "", "status": "down", "manual_override": 1,
+                       "ignore_in_overall_status": 1})
+    data = discord_bot.build_status_data(dict(_NOTHING, services=True))
+    sections = _sections(data)
+    assert "ControlR" in sections["Not counted"][0]
+    assert "Needs attention" not in sections
+    assert data["headline"] == "✅ All services up"
+
+
+def test_headline_wording():
+    mk = lambda status, name="X": {"status": status, "name": name}
+    assert discord_bot._headline([mk("operational")]) == "✅ All services up"
+    assert discord_bot._headline([mk("down", "Sonarr")]) == "🔴 Sonarr is down"
+    assert discord_bot._headline([mk("down"), mk("down"), mk("degraded")]) == "🔴 2 services down · 1 degraded"
+    assert discord_bot._headline([mk("maintenance")]) == "🛠 Maintenance in progress"
 
 
 def test_build_status_data_highload_section(isolated_db, monkeypatch):
-    include = {"services": False, "incidents": False, "announcements": False,
-               "maintenance": False, "resources": {}, "highload": True}
-
+    include = dict(_NOTHING, highload=True)
     monkeypatch.setattr(discord_bot.monitoring, "get_resource_snapshot", dict)
     monkeypatch.setattr(discord_bot.integrations, "evaluate_high_load",
                          lambda snap: {"active": False, "reasons": []})
     data = discord_bot.build_status_data(include)
-    assert "High load" not in dict(data["sections"])
+    assert "High load" not in _sections(data)
 
     monkeypatch.setattr(discord_bot.integrations, "evaluate_high_load",
                          lambda snap: {"active": True, "reasons": ["CPU 95%"]})
     data = discord_bot.build_status_data(include)
-    assert dict(data["sections"])["High load"] == ["⚠ CPU 95%"]
+    assert _sections(data)["High load"] == ["⚠ CPU 95%"]
 
-    everything_off = {"services": False, "incidents": False, "announcements": False,
-                       "maintenance": False, "resources": {}}
-    data = discord_bot.build_status_data(everything_off)
+    data = discord_bot.build_status_data(_NOTHING)
     assert data["sections"] == []
     assert data["overall"] == "operational"
 
 
-def test_build_status_data_resource_toggles_are_individually_checkable(isolated_db):
-    only_cpu = {"services": False, "incidents": False, "announcements": False,
-                "maintenance": False, "resources": {"cpu": True, "memory": False, "disks": False,
-                                                      "network": False, "gpu": False, "vms": False}}
-    data = discord_bot.build_status_data(only_cpu)
-    assert len(data["sections"]) == 1
-    heading, lines = data["sections"][0]
-    assert heading == "Resources"
-    assert any("CPU" in line for line in lines)
-    assert not any("RAM" in line for line in lines)
+_SNAPSHOT = {
+    "cpu_percent": 20.7, "cpu_temp_c": None, "mem_percent": 92.0, "mem_used_gb": 29.0,
+    "mem_total_gb": 31.3,
+    "disks": [{"path": "D:\\", "label": "Jeux", "percent": 88.0, "free_gb": 447.6, "temp_c": 33.0,
+               "io": {"read_mb_s": 0.0, "write_mb_s": 0.0}},
+              {"path": "C:\\", "label": "", "percent": 56.6, "free_gb": 1712.0, "temp_c": 55.0}],
+    "network": {"down_mb_s": 0.06, "up_mb_s": 0.06},
+    "gpus": [{"name": "GTX 1660", "util_percent": 0, "mem_used_gb": 0.5, "mem_total_gb": 6, "temp_c": 29}],
+}
+
+
+def test_resources_are_one_aligned_block(isolated_db, monkeypatch):
+    monkeypatch.setattr(discord_bot.monitoring, "get_resource_snapshot", lambda: _SNAPSHOT)
+    all_on = {k: True for k in discord_bot.RESOURCE_KEYS}
+    monkeypatch.setattr(discord_bot.monitoring, "get_cached_vm_snapshot",
+                        lambda: [{"name": "Adam4125-BR-2", "state": "Running"},
+                                 {"name": "Adam4125-VM-1", "state": "Off"}])
+    data = discord_bot.build_status_data(dict(_NOTHING, resources=all_on))
+    block = data["resources"]["block"]
+    lines = block.strip("`\n").splitlines()
+    assert lines[0].startswith("CPU") and "21%" in lines[0]
+    assert lines[1].startswith("RAM") and lines[1].endswith("⚠")  # 92% is high
+    assert any(line.startswith("Jeux D:") and "448G free" in line for line in lines)
+    assert any(line.startswith("C:") and "1.7T free" in line and "55°C" in line for line in lines)
+    assert "Read" not in block and "Write" not in block  # I/O rates left out on purpose
+    assert max(len(line) for line in lines) <= 42  # fits a phone without wrapping
+    assert data["resources"]["vms"] == "🟢 BR-2 · ⚫ VM-1"
+
+
+def test_resource_toggles_are_individually_checkable(isolated_db, monkeypatch):
+    monkeypatch.setattr(discord_bot.monitoring, "get_resource_snapshot", lambda: _SNAPSHOT)
+    only_cpu = dict(_NOTHING, resources={"cpu": True, "memory": False, "disks": False,
+                                         "network": False, "gpu": False, "vms": False})
+    block = discord_bot.build_status_data(only_cpu)["resources"]["block"]
+    assert "CPU" in block and "RAM" not in block
+
+
+def test_links_need_the_public_address(isolated_db):
+    assert discord_bot.build_status_data(_NOTHING)["links"] == []
+    db.set_setting("public_url", "https://status.example")
+    links = discord_bot.build_status_data(_NOTHING)["links"]
+    assert ("Status page", "https://status.example/") in links
+
+
+def test_announcement_preview_renders_markdown_for_discord(isolated_db):
+    db.create_announcement({"title": "Downtime", "message": "> [!WARNING]\n> paused, not lost\n\nMore."})
+    data = discord_bot.build_status_data(dict(_NOTHING, announcements=True))
+    joined = _all_lines(data)
+    assert "📣 **Downtime**" in joined and "[!WARNING]" not in joined and "⚠️ **Warning**" in joined
 
 
 def test_include_settings_defaults(isolated_db):
@@ -293,33 +367,50 @@ def test_sanitize_command_name():
 
 def test_build_embed_reflects_overall_status_and_sections(isolated_db):
     import discord  # installed in this dev sandbox for verification; not a hard dependency of the app
-    data = discord_bot.build_status_data({"services": True, "incidents": False,
-                                           "announcements": False, "maintenance": False, "resources": {}})
+    data = discord_bot.build_status_data(dict(_NOTHING, services=True))
     embed = discord_bot.build_embed(discord, data)
     assert "Jellyfin" in embed.fields[0].value
-    assert embed.description == discord_bot.PRESENCE_TEXT["operational"]
+    assert embed.title == "✅ All services up"
+    assert "updated <t:" in embed.description
     assert str(embed.color) == "#2ecc71"  # green
+
+
+def test_build_embeds_adds_a_resources_embed_only_when_asked(isolated_db, monkeypatch):
+    import discord
+    monkeypatch.setattr(discord_bot.monitoring, "get_resource_snapshot", lambda: _SNAPSHOT)
+    assert len(discord_bot.build_embeds(discord, discord_bot.build_status_data(_NOTHING))) == 1
+    data = discord_bot.build_status_data(dict(_NOTHING, resources={"cpu": True}))
+    embeds = discord_bot.build_embeds(discord, data)
+    assert len(embeds) == 2 and embeds[1].description.startswith("```")
+
+
+def test_build_view_has_link_buttons_only_with_a_public_address(isolated_db):
+    import asyncio
+    import discord
+    assert discord_bot.build_view(discord, discord_bot.build_status_data(_NOTHING)) is None
+    db.set_setting("public_url", "https://status.example")
+    data = discord_bot.build_status_data(_NOTHING)
+
+    async def build():  # a View needs a running event loop, as it has inside the bot
+        return discord_bot.build_view(discord, data)
+    view = asyncio.run(build())
+    assert [b.url for b in view.children] == ["https://status.example/", "https://status.example/report"]
 
 
 def test_build_embed_shows_placeholder_when_nothing_included(isolated_db):
     import discord
-    data = discord_bot.build_status_data({"services": False, "incidents": False,
-                                           "announcements": False, "maintenance": False, "resources": {}})
-    embed = discord_bot.build_embed(discord, data)
+    embed = discord_bot.build_embed(discord, discord_bot.build_status_data(_NOTHING))
     assert len(embed.fields) == 1
     assert "Nothing to show" in embed.fields[0].name
 
 
-def test_build_status_message_truncates_long_output(isolated_db):
+def test_a_huge_service_list_stays_inside_discords_limits(isolated_db):
+    import discord
     for i in range(200):
         db.create_service({"name": f"Service {i}", "url": f"http://svc{i}.example"})
-    data = discord_bot.build_status_data({"services": True, "incidents": False,
-                                           "announcements": False, "maintenance": False, "resources": {}})
-    heading, lines = data["sections"][0]
-    joined = "\n".join(lines)
-    truncated = discord_bot._truncate(joined, 1024)
-    assert len(truncated) <= 1024
-    assert truncated.endswith("…")
+    embed = discord_bot.build_embed(discord, discord_bot.build_status_data(dict(_NOTHING, services=True)))
+    assert all(len(f.value) <= 1024 for f in embed.fields)
+    assert len(embed) <= 6000
 
 
 def test_start_is_noop_when_token_blank(monkeypatch):
@@ -574,6 +665,31 @@ def test_send_channel_message_posts_via_get_channel_cache_hit():
         channel.send.assert_awaited_once_with("Hello, channel")
     finally:
         _stop_fake_channel_runtime(client, loop, thread)
+
+
+def test_send_channel_message_can_post_an_embed_with_link_buttons():
+    import discord
+    channel = MagicMock()
+    channel.send = AsyncMock()
+    client, loop, thread = _start_fake_channel_runtime(channel)
+    try:
+        embed = discord_bot.announcement_embed("Downtime", "> [!WARNING]\n> soon", "warning",
+                                               site_name="Home")
+        ok, error = discord_bot.send_channel_message(
+            123, "", embed=embed, links=[("Open on the status page", "https://s.example/")])
+        assert ok, error
+        kwargs = channel.send.await_args.kwargs
+        assert isinstance(kwargs["embed"], discord.Embed) and kwargs["embed"].title == "📣 Downtime"
+        assert kwargs["view"].children[0].url == "https://s.example/"
+        assert kwargs["content"] is None
+    finally:
+        _stop_fake_channel_runtime(client, loop, thread)
+
+
+def test_announcement_embed_is_coloured_by_type_and_renders_markdown():
+    embed = discord_bot.announcement_embed("T", "**bold** > x", "critical", site_name="Home")
+    assert embed["color"] == 0xED4245 and embed["description"].startswith("**bold**")
+    assert embed["footer"]["text"] == "Home · Announcement"
 
 
 def test_send_channel_message_reports_forbidden():
@@ -850,7 +966,7 @@ def test_slash_command_allows_authorized_user(isolated_db):
 
     interaction.response.send_message.assert_called_once()
     args, kwargs = interaction.response.send_message.call_args
-    assert "embed" in kwargs
+    assert "embeds" in kwargs
     assert db.get_discord_status_message(555)["message_id"] == "999"
 
 
@@ -863,7 +979,7 @@ def test_slash_command_unrestricted_when_allow_list_empty(isolated_db):
     asyncio.run(command.callback(interaction))
 
     args, kwargs = interaction.response.send_message.call_args
-    assert "embed" in kwargs  # anyone is let through when no allow-list is configured
+    assert "embeds" in kwargs  # anyone is let through when no allow-list is configured
 
 
 def test_slash_command_disabled_takes_priority_over_authorization(isolated_db):

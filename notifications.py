@@ -15,12 +15,14 @@ import smtplib
 import ssl
 import threading
 from email.message import EmailMessage
+from datetime import datetime, timezone
 from email.utils import formatdate, make_msgid, parseaddr
 
 import requests
 
 import config
 import db
+import markdown_render
 import message_style
 
 _logger = logging.getLogger(__name__)
@@ -136,8 +138,33 @@ def notify_async(title, message, **kwargs):
                      daemon=True).start()
 
 
+def discord_embed(title, message, *, kind="info", tone=None, facts=None, action=None):
+    """An alert as a Discord embed (a plain dict, as the webhook API takes it): coloured
+    and labelled by kind like the email, Markdown rendered for Discord, facts as inline
+    fields, and the action as the title's link - webhooks can't carry buttons."""
+    style = message_style.kind_for(kind, tone)
+    base_url = db.public_url()
+    embed = {
+        "title": f"{style.emoji} {title}"[:256],
+        "description": markdown_render.to_discord(message, base_url)[:4000],
+        "color": style.discord,
+        "footer": {"text": _site_name()[:200]},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if facts:
+        embed["fields"] = [{"name": str(k)[:256], "value": str(v)[:1024] or "-", "inline": True}
+                           for k, v in facts[:10]]
+    if action:
+        target = action[1]
+        url = target if target.startswith(("http://", "https://")) else (
+            base_url + target if base_url else "")
+        if url:
+            embed["url"] = url
+    return embed
+
+
 def _send_discord(title, message, allow_mentions=True, **style):
-    payload = {"content": f"**{title}**\n{message}"}
+    payload = {"embeds": [discord_embed(title, message, **style)]}
     if not allow_mentions:
         payload["allowed_mentions"] = {"parse": []}
     try:
