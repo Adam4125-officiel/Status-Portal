@@ -1,9 +1,18 @@
 version: 2
 updates:
+  # No version-update PRs for pip. Dependabot regenerates the hashed lock files for
+  # Linux only, dropping every platform/Python marker (colorama on Windows, the
+  # Python < 3.11 back-ports): pip then refuses the install on Windows, and CI, being
+  # Linux-only, stays green. Three pyotp PRs in a row (#51, #53, #56) could not be
+  # merged for that reason. Python dependencies are moved by regenerating the locks
+  # with uv before a release (docs/claude/testing-and-workflow.md -> "Dependency lock
+  # files"); known vulnerabilities still surface through pip-audit in CI and GitHub's
+  # Dependabot alerts, which this setting doesn't affect.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 0
 
   - package-ecosystem: "github-actions"
     directory: "/"

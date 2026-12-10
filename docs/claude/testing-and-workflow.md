@@ -360,5 +360,10 @@ after the merge, not on the feature branch.
   container logs are printed in the job.
 - Ruff and pip-audit are advisory (`continue-on-error`) until their findings are
   cleared. Ruff's default rule set changes between versions, so its count moves too.
-- Dependabot checks pip and GitHub Actions weekly. Security reports go through
+- Dependabot opens PRs for GitHub Actions only. For pip it is set to
+  `open-pull-requests-limit: 0`: it regenerates the hashed locks for Linux only and
+  drops the Windows/old-Python markers (see "Dependency lock files" above), so its pip
+  PRs could never be merged as they were (#51, #53, #56). Move Python dependencies by
+  regenerating with uv, `--upgrade` included, before a release. pip-audit in CI and
+  Dependabot *alerts* still flag known vulnerabilities. Security reports go through
   GitHub's private reporting, described in `SECURITY.md`.
