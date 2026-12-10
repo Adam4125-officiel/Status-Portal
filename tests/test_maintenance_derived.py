@@ -250,3 +250,128 @@ def test_deleting_a_window_in_progress_ends_the_maintenance_at_once(isolated_db)
     db.process_maintenance_windows()
     db.delete_maintenance_window(mid)
     assert db.get_service(sid)["status"] == "down"
+
+
+# ---------------------------------------------------------------------------
+# The one-time cleanup on upgrade (db._migrate_maintenance_off_services)
+# ---------------------------------------------------------------------------
+# Each test writes what 2.1.0's process_maintenance_windows() left behind, then runs
+# init_db() again with the marker removed - what the first start of 2.1.1 does.
+
+def _old_window(sid, starts, ends, pre, ended):
+    """A window as 2.1.0 stored it once applied: its own pre-window snapshot."""
+    mid = db.create_maintenance_window({"title": f"{starts}-{ends}", "starts_at": starts,
+                                        "ends_at": ends}, [sid])
+    conn = db.get_db()
+    conn.execute("UPDATE maintenance_windows SET applied=1, ended=?, pre_status=?, "
+                 "pre_manual_override=? WHERE id=?", (int(ended), pre[0], pre[1], mid))
+    conn.execute("UPDATE maintenance_window_services SET pre_status=?, pre_manual_override=? "
+                 "WHERE window_id=?", (pre[0], pre[1], mid))
+    conn.commit()
+    conn.close()
+    return mid
+
+
+def _set_stored(sid, status, manual_override):
+    conn = db.get_db()
+    conn.execute("UPDATE services SET status=?, manual_override=? WHERE id=?",
+                 (status, manual_override, sid))
+    conn.commit()
+    conn.close()
+
+
+def _stored(sid):
+    conn = db.get_db()
+    row = conn.execute("SELECT status, manual_override FROM services WHERE id=?", (sid,)).fetchone()
+    conn.close()
+    return tuple(row)
+
+
+def _upgrade():
+    conn = db.get_db()
+    conn.execute("DELETE FROM settings WHERE key=?", (db.MAINTENANCE_MIGRATED_SETTING,))
+    conn.commit()
+    conn.close()
+    db.init_db()
+
+
+PAST, LATER, FUTURE = "2000-01-01T00:00", "2000-01-01T06:00", "2099-01-01T00:00"
+
+
+def test_upgrade_unsticks_a_service_left_by_two_overlapping_windows(isolated_db):
+    """The ROADMAP repro: A ran 00:00-12:00, B started at 06:00 while A covered the
+    service and snapshotted ('maintenance', 1), A ended (restored the real state),
+    then B ended last and put ('maintenance', 1) back. Stuck for good under 2.1.0."""
+    sid = _down_service()
+    _old_window(sid, PAST, "2000-01-01T12:00", ("operational", 0), ended=True)
+    _old_window(sid, LATER, "2000-01-01T18:00", ("maintenance", 1), ended=True)
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()
+    assert _stored(sid) == ("operational", 0)
+    assert db.get_service(sid)["status"] == "operational"
+
+
+def test_upgrade_gives_back_a_service_under_two_windows_still_in_progress(isolated_db):
+    sid = _down_service()
+    _old_window(sid, PAST, FUTURE, ("degraded", 0), ended=False)
+    _old_window(sid, LATER, FUTURE, ("maintenance", 1), ended=False)
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()
+    assert _stored(sid) == ("degraded", 0)
+    assert db.get_service(sid)["status"] == "maintenance"  # from the windows, until they end
+
+
+def test_upgrade_gives_back_a_service_under_one_window_in_progress(isolated_db):
+    sid = _down_service()
+    _old_window(sid, PAST, FUTURE, ("operational", 0), ended=False)
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()
+    assert _stored(sid) == ("operational", 0)
+    assert db.get_service(sid)["in_maintenance"] is True
+
+
+def test_upgrade_leaves_a_maintenance_set_by_hand_after_a_clean_window(isolated_db):
+    sid = _down_service()
+    _old_window(sid, PAST, LATER, ("operational", 0), ended=True)
+    _set_stored(sid, "maintenance", 1)  # the admin forced it afterwards
+    _upgrade()
+    assert _stored(sid) == ("maintenance", 1)
+
+
+def test_upgrade_leaves_a_maintenance_set_by_hand_before_a_window(isolated_db):
+    """Forced to maintenance by hand, then a window ran over it: the window's snapshot
+    is ('maintenance', 1) with no other window in progress at its start - that is the
+    admin's own setting, and it stays."""
+    sid = _down_service()
+    _old_window(sid, PAST, FUTURE, ("maintenance", 1), ended=False)
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()
+    assert _stored(sid) == ("maintenance", 1)
+
+
+def test_upgrade_leaves_services_no_window_touched(isolated_db):
+    sid = _down_service()
+    _set_stored(sid, "maintenance", 1)
+    other = db.create_service({"name": "Other", "url": ""})
+    _old_window(other, PAST, FUTURE, ("operational", 0), ended=False)
+    _set_stored(other, "down", 1)  # forced to something else during the window: not ours
+    _upgrade()
+    assert _stored(sid) == ("maintenance", 1)
+    assert _stored(other) == ("down", 1)
+
+
+def test_the_cleanup_runs_once(isolated_db):
+    """From 2.1.1 on a window never writes to a service, so a ('maintenance', 1) row
+    later is the admin's own choice - a restart must not undo it."""
+    sid = _down_service()
+    _old_window(sid, PAST, FUTURE, ("operational", 0), ended=False)
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()
+    assert _stored(sid) == ("operational", 0)
+    _set_stored(sid, "maintenance", 1)
+    db.init_db()
+    assert _stored(sid) == ("maintenance", 1)
+
+
+def test_a_new_install_is_marked_as_already_clean(isolated_db):
+    assert db.get_setting(db.MAINTENANCE_MIGRATED_SETTING) == "1"

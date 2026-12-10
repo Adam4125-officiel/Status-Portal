@@ -278,6 +278,85 @@ _STATUS_DAILY_FROM_HISTORY_SQL = """
 """
 
 
+MAINTENANCE_MIGRATED_SETTING = "maintenance_derived_migrated"
+
+
+def _pre_window_state(window):
+    return (window["pre_status"] or "operational", window["pre_manual_override"] or 0)
+
+
+def _snapshot_before_overlap(window, windows):
+    """Follows a window's pre-window snapshot back through overlapping windows. Before
+    2.1.1, a window that started while another one already covered the service
+    snapshotted that one's ('maintenance', 1) instead of the real state; the real
+    state is in the snapshot of the window that was already in progress. Stops at a
+    window nothing else was in progress for - that snapshot is what the service
+    really was (possibly a 'maintenance' the admin had set by hand)."""
+    seen = {window["id"]}
+    while _pre_window_state(window) == ("maintenance", 1):
+        earlier = [w for w in windows if w["id"] not in seen
+                   and w["starts_at"] <= window["starts_at"] < w["ends_at"]]
+        if not earlier:
+            break
+        window = min(earlier, key=lambda w: (w["starts_at"], w["id"]))
+        seen.add(window["id"])
+    return _pre_window_state(window)
+
+
+def _migrate_maintenance_off_services(conn):
+    """Once, on the first start of 2.1.1 or later: gives back the services a
+    maintenance window had written 'maintenance' + manual_override=1 into. That is
+    derived from the windows now (see list_services()), so a row still holding it
+    would stay in maintenance with its checks switched off.
+
+    Only rows holding exactly ('maintenance', 1) are touched, and only when a window
+    put them there:
+      - a window still in progress covers the service: its state goes back to what
+        the last-started of those windows snapshotted (the service keeps reading
+        'maintenance' until the window ends, from the window itself);
+      - or no window is in progress but the last one to end put ('maintenance', 1)
+        back: the overlapping-windows bug, which left services stuck for good.
+    Either way the snapshot is followed back through overlapping windows to the real
+    state (_snapshot_before_overlap). A 'maintenance' the admin set by hand with
+    "Force" - before a window, or after one ended cleanly - is left alone.
+
+    Runs once (a marker in the same transaction, like _backfill_status_daily()): from
+    then on a window never writes to a service, so a ('maintenance', 1) row can only
+    be the admin's own choice. Also covers an old backup restored later - the marker
+    is in the database, so a restored file without it gets cleaned on the restart."""
+    if conn.execute("SELECT 1 FROM settings WHERE key=?",
+                    (MAINTENANCE_MIGRATED_SETTING,)).fetchone():
+        return
+    windows_by_service = {}
+    for row in conn.execute("""
+        SELECT w.id, w.starts_at, w.ends_at, w.ended, mws.service_id,
+               mws.pre_status, mws.pre_manual_override
+        FROM maintenance_window_services mws JOIN maintenance_windows w ON w.id = mws.window_id
+        WHERE w.applied = 1
+    """).fetchall():
+        windows_by_service.setdefault(row["service_id"], []).append(dict(row))
+    with conn:
+        stuck = conn.execute(
+            "SELECT id FROM services WHERE status='maintenance' AND manual_override=1").fetchall()
+        for (service_id,) in stuck:
+            windows = windows_by_service.get(service_id)
+            if not windows:
+                continue
+            in_progress = [w for w in windows if not w["ended"]]
+            if in_progress:
+                last = max(in_progress, key=lambda w: (w["starts_at"], w["id"]))
+            else:
+                last = max(windows, key=lambda w: (w["ends_at"], w["id"]))
+                if _pre_window_state(last) != ("maintenance", 1):
+                    continue  # that window put back something else: set by hand since
+            status, manual_override = _snapshot_before_overlap(last, windows)
+            if (status, manual_override) != ("maintenance", 1):
+                conn.execute("UPDATE services SET status=?, manual_override=? WHERE id=?",
+                             (status, manual_override, service_id))
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, '1') "
+                     "ON CONFLICT(key) DO NOTHING", (MAINTENANCE_MIGRATED_SETTING,))
+
+
 def _backfill_status_daily(conn, is_new_install=False):
     """Fills status_daily from status_history, once: on the first start of a version
     that has the table, so an upgraded install keeps the uptime it already had.
@@ -967,6 +1046,7 @@ def init_db():
     conn.commit()
 
     _backfill_status_daily(conn, is_new_install)
+    _migrate_maintenance_off_services(conn)
     _clean_non_email_contacts(conn)
     _drop_retired_indexes(conn)
 
