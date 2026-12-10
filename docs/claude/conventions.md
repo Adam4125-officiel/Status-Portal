@@ -104,13 +104,41 @@
   incident over it. Measured from `health._APP_START` (process start), not from
   anything service-specific — good enough since services are expected to boot
   around the same time as the portal itself, not something to over-engineer.
-- **A service under `manual_override` (active maintenance window, or a status set by
-  hand) opens no auto-incident from its integration either.** Its own web check
-  already stands down (`_check_and_record_service()` skips it);
-  `_refresh_integration_cache()` must hold back the integration's *open* side to
-  match. Only the open side: an incident already open before the window must still
-  resolve on recovery, so never skip the whole lifecycle call for these services
-  (`docs/HISTORY.md` → "Maintenance that still opened an incident").
+- **Maintenance is derived from the windows, never written into a service (2.1.1).**
+  A service is in maintenance while at least one window in progress (`applied=1`,
+  `ended=0`) covers it. `db.list_services()`/`get_service()` work that out on every
+  read and hand back three keys: `status` (`'maintenance'` while covered — what every
+  visitor-facing reader shows), `checked_status` (the stored value: the last check's
+  result, or what the admin set by hand) and `in_maintenance`. Consequences:
+  - Nothing writes `'maintenance'` or `manual_override=1` into a service from a
+    window (`tests/test_conventions.py` checks the SQL). `process_maintenance_windows()`
+    only sets `applied`/`ended` and returns events for the notifications; deleting a
+    window in progress just deletes it. Overlapping windows need nothing special.
+  - `manual_override` means "the admin set this status by hand" and nothing else.
+    `/api/status` still publishes `manual_override: 1` during a window, because it did
+    before and external dashboards read it — that is the only place.
+  - Anything that compares or *writes back* a status reads `checked_status`: the
+    health loop's `previous_status` (else the resolve side never fires during a
+    window), and the admin service form's prefill (else one save writes
+    `'maintenance'` into the row for good). The loop's dependency snapshot
+    (`status_by_id`) reads `status` on purpose: a dependency down inside its own window
+    doesn't degrade its dependents, as before.
+  - Checks keep running during a window, with no retries. The service row gets the
+    real result; the history row says `'maintenance'`, which uptime leaves out.
+  - The `pre_status`/`pre_manual_override` columns are dead: written up to 2.1.0, read
+    once by `db._migrate_maintenance_off_services()` on the first start of 2.1.1 to
+    give back what the old mechanism had overwritten. Don't revive them.
+
+  (`docs/HISTORY.md` → "Maintenance that still opened an incident".)
+- **Nothing opens an auto-incident or sends a down alert while a window covers the
+  service, from any source.** `health._holds_back_incidents(service)` is the one
+  guard, used by both the web check (`_handle_incident_lifecycle(..., may_open=...)`)
+  and the integration (`_refresh_integration_cache()`): true while `in_maintenance`
+  or `manual_override`. Only the open side: an incident already open before the
+  window must still resolve on recovery, so never skip the whole lifecycle call. If
+  the service is still down when the last window ends, the level-triggered open side
+  catches it on the next cycle. A new source of auto-incidents goes through the same
+  guard.
 - **`retry_count`/`retry_interval_seconds` (per service) retry a 'down' result inline
   before it's ever recorded, not after.** `health._check_service_status()` wraps
   `health._run_single_check()` — only a `down` outcome is retried (degraded/slow/
@@ -169,11 +197,9 @@
   so every pre-existing single-service reader (auto-incident creation, RSS, the badge
   endpoints) keeps working with zero changes. A one-time backfill in `init_db()` seeds
   the join table for rows written before it existed (`WHERE id NOT IN (SELECT DISTINCT
-  ... FROM <join_table>)` — idempotent, safe to re-run every startup). Each service in
-  a multi-service maintenance window gets its *own* `pre_status`/`pre_manual_override`
-  in the join table (a window covering 3 services needs 3 independent restore points);
-  the legacy columns on `maintenance_windows` only mirror the primary service's
-  snapshot, for cheap no-join reads. If you add another
+  ... FROM <join_table>)` — idempotent, safe to re-run every startup). (The join table's
+  `pre_status`/`pre_manual_override` columns were per-service restore points until
+  2.1.1; maintenance is derived now and they're unused — see above.) If you add another
   one-to-many-turned-many-to-many relationship later, follow this same shape rather
   than dropping the legacy column.
 - **Every admin POST is CSRF-protected via a before_request hook in `app.py`, not

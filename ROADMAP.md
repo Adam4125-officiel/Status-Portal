@@ -399,17 +399,6 @@ candidates, none of them blocking. All **S**.
   (`health._read_cert_expiry`: the pinned second handshake fails and the result is dropped).
   Suspected from reading the code, never reproduced.
 
-## Found while fixing 2.1.1 (2026-12-10)
-
-- **Two overlapping maintenance windows on one service leave it stuck in
-  maintenance.** The second window snapshots the first one's `maintenance` /
-  `manual_override=1` as its `pre_status`, and restores that when it ends last.
-  Reproduced in the sandbox. A targeted fix is to snapshot the oldest pre-window state
-  when another window is already applied to that service; the cleaner fix is to stop
-  writing maintenance into `services.status` at all and derive it at read time from
-  the active windows. **S** for the first, **M–L** for the second. See
-  `docs/HISTORY.md` → "Maintenance that still opened an incident".
-
 ## Already shipped
 
 Kept as an index, not a write-up. Each one's design decisions and its "don't break

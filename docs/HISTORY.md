@@ -2782,7 +2782,65 @@ window starts has to resolve when the integration answers again, or it would nev
 see that edge and stay open for good. Both cases have a test against a genuinely
 closed port and a real maintenance window; the first one fails on 2.1.0.
 
-Found while looking, not fixed here: two maintenance windows that overlap on the same
-service leave it stuck in `maintenance` with `manual_override=1` after both end. The
-second window snapshots the first one's `maintenance` state as its `pre_status`, and
-restores it last. Reproduced in the sandbox (2026-12-10) and noted in `ROADMAP.md`.
+Found while looking: two maintenance windows that overlap on the same service leave
+it stuck in `maintenance` with `manual_override=1` after both end. The second window
+snapshots the first one's `maintenance` state as its `pre_status`, and restores it
+last. Reproduced in the sandbox (2026-12-10).
+
+2.1.1-rc.1 shipped the targeted integration fix. The owner skipped testing it and
+asked for the real fix in rc.2, because both bugs had the same root: a window
+*wrote* its state into the service (`status='maintenance'`, `manual_override=1`) and
+put a snapshot back afterwards. Everything else then had to know that
+`manual_override` sometimes meant "a window", and every snapshot had to be right. One
+was wrong as soon as two windows overlapped.
+
+**2.1.1-rc.2: maintenance derived at read time.** Decided with the owner (2026-12-10):
+visitors see "Maintenance" only, and the admin sees the real status too; no incident
+and no down alert from any source while a window covers the service, with the
+incident opening on the next cycle if the service is still down after the window;
+`manual_override` back to meaning only "set by hand", with existing installs cleaned
+up once; a service is in maintenance while *any* window covers it.
+
+- `db.list_services()`/`get_service()` overlay `status='maintenance'` for any service
+  a window in progress covers (`applied=1 AND ended=0`, the same test as the window's
+  own "In progress" badge), keeping the stored value as `checked_status`. Every
+  external output (`/api/status`, the device API, badges, Discord) is unchanged by
+  construction. `/api/status` keeps `manual_override: 1` during a window for
+  compatibility.
+- `process_maintenance_windows()` only sets the window's flags. Overlap stops being a
+  case at all.
+- Checks keep running during a window, single attempt, real result in the service
+  row, `'maintenance'` in the history row, so uptime is unchanged. Visible side
+  effect: before, no check ran during a window, so a day entirely inside one showed
+  "no data" on the uptime strip. It now shows "planned maintenance".
+- One guard, `health._holds_back_incidents()`, for the open side of both lifecycles.
+  It replaces rc.1's `manual_override` test in `_refresh_integration_cache()`.
+- A trap found while designing it: the loop's `previous_status` must come from
+  `checked_status`. With the overlay it would read `'maintenance'`, and the resolve
+  side (`previous_status == "down"`) could never fire during a window. Now checked in
+  `tests/test_conventions.py`, along with "no SQL writes maintenance into a service".
+- `_migrate_maintenance_off_services()` gives back, once, the rows the old mechanism
+  left in `('maintenance', 1)`: those under a window still in progress, and those the
+  overlap bug left stuck. It follows snapshots back through overlapping windows to
+  the real state, and leaves a maintenance the admin forced by hand alone.
+
+**Verified in the sandbox (2026-12-10), Linux, no real Bazarr:**
+- Full suite (1921) and `test_conventions.py`. The new upgrade tests fail with the
+  migration switched off.
+- Databases produced by the **real 2.1.0 code** (a worktree of `main`), then opened by
+  this branch. Two overlapping windows that both ended: stuck at `('maintenance', 1)`
+  under 2.1.0, `('operational', 0)` after the upgrade. Two still in progress: real
+  state restored underneath, still displayed as maintenance.
+- The real `serve_waitress.py` on such a 2.1.0 database, 5 s cycle, with ntfy pointed
+  at a local sink to capture the alerts actually sent. Bazarr (stuck) came back as
+  operational. Sonarr was really down (closed port, `auto_incident`, retries 2) with
+  a linked integration (closed port, `auto_incident`) and window W1 applied by 2.1.0.
+  W2 was added through the admin form, overlapping W1. W1 was ended through the admin
+  form, then W2. Throughout: `/api/status` said `maintenance` (with
+  `manual_override: 1`), the admin list said "maintenance (checks: down)", the service
+  form was prefilled with `down`, 13 history rows were recorded as `maintenance`, and
+  there was no incident and no down alert. Alerts sent: "Maintenance started: Sonarr"
+  (W2), "Maintenance ended: Sonarr" (W1, with Sonarr still under W2),
+  "Maintenance ended: Sonarr" (W2), then on the next cycle "Sonarr is down" with
+  exactly one incident, "Sonarr is unreachable". No ERROR in the server log.
+- Not verified: a real Bazarr, the Windows install, the updater path to rc.2.
