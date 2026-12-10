@@ -481,6 +481,10 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   guide); redesigned emails, Discord `/status`, webhook embeds and ntfy pushes; one alert
   per health-check cycle instead of one per service; integration checks honour the
   service's retries; the per-user notification queue backs off over ~3 h.
+- 2.1.1: maintenance derived from the windows at read time instead of written into the
+  service - overlapping windows work, no incident or down alert from any source during
+  one, the admin sees the real status, and services the old mechanism left stuck are
+  given back on start (also after a rollback to 2.1.0).
 
 ## Overall take
 

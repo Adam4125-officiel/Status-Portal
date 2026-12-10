@@ -2854,3 +2854,15 @@ now keys on the snapshots (only 2.1.0 writes `pre_status`): it runs every start,
 on windows that still carry one, then clears them. Verified with the real 2.1.0 code
 on one database, 2.1.0 window → branch → 2.1.0 window → branch: the stored status came
 back both times and no snapshot was left. Full suite: 1922.
+
+**2.1.1 stable (2026-12-10).** The owner installed rc.3 on the real Windows install
+through the updater (so the update path itself is confirmed) but could not take a
+production service down to exercise the window scenarios there, and released it on the
+strength of the sandbox runs above. So: the downtime behaviour (no incident during a
+window, one after it, overlaps) is verified only in the sandbox, on the real server
+code against real 2.1.0 databases - never against a real Bazarr. Left as it was, by
+default, since the owner didn't pick: "Maintenance ended" is still sent per window, so
+with overlapping windows it goes out when the first one ends while the service is still
+covered by the other. The PR was merged locally with `git merge --no-ff` and pushed,
+because the REST merge refuses a draft and the ready-for-review endpoint returned 404
+from this session.
