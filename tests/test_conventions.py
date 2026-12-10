@@ -208,6 +208,37 @@ def test_incident_open_branch_stays_level_triggered(func_name, previous_arg):
 
 
 # ---------------------------------------------------------------------------
+# Maintenance is derived from the windows, never written into a service
+# ---------------------------------------------------------------------------
+def test_nothing_writes_maintenance_into_a_service():
+    """Up to 2.1.0 a window wrote status='maintenance' + manual_override=1 into the
+    service and put a snapshot back when it ended. Two overlapping windows snapshotted
+    each other and left a service stuck for good, and every other source of status
+    (integrations) had to know about the override (docs/HISTORY.md -> "Maintenance that
+    still opened an incident"). Since 2.1.1 db.list_services() derives it from the
+    windows in progress, and the stored status is only ever a check result or the
+    admin's own choice."""
+    for name, source in _python_modules():
+        for statement in re.findall(r"UPDATE\s+services\s+SET[^;\"]*", source, re.IGNORECASE):
+            assert "'maintenance'" not in statement and "manual_override=1" not in statement.replace(" ", ""), (
+                f"{name} writes maintenance into a service row ({statement.strip()[:80]}...). "
+                "Don't: a service is in maintenance while a window in progress covers it, "
+                "and db.list_services()/get_service() already return status='maintenance' "
+                "for it. See docs/claude/conventions.md -> maintenance is derived.")
+
+
+def test_the_health_check_reads_the_stored_status_as_the_previous_one():
+    """During a window s["status"] reads 'maintenance'. The lifecycle's resolve side
+    tests previous_status == "down", so reading the displayed status there means an
+    incident open before the window can never resolve during it."""
+    source = _read("health.py")
+    assert 'previous_status = s["checked_status"]' in source, (
+        "health._check_and_record_service() must take previous_status from "
+        's["checked_status"] (the stored status), not s["status"] (which says '
+        "'maintenance' during a window).")
+
+
+# ---------------------------------------------------------------------------
 # The 'slow' status tier
 # ---------------------------------------------------------------------------
 ALL_STATUSES = {"operational", "slow", "degraded", "maintenance", "down"}

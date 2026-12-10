@@ -73,6 +73,11 @@ def _api_service_view(service):
     probes) is never published. External dashboards read this endpoint, so a key must
     not go missing."""
     view = {k: v for k, v in service.items() if k in _API_SERVICE_KEYS}
+    # Before 2.1.1 a window wrote manual_override=1 into the service, so a dashboard
+    # reading this endpoint saw 1 for the window's length. Kept that way here: the
+    # column now only means "set by hand", but this key's published meaning stays.
+    if service.get("in_maintenance"):
+        view["manual_override"] = 1
     if service.get("show_run_target_public") and "run_target" in service:
         view["run_target"] = service["run_target"]
     return view

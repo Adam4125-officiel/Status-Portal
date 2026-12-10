@@ -171,14 +171,20 @@ def _overview_items():
     services = db.list_services()
     down = [s["name"] for s in services if s["status"] == "down"]
     degraded = [s["name"] for s in services if s["status"] == "degraded"]
+    # Visitors only see "Maintenance" while a window covers a service; the admin also
+    # gets what its checks are actually saying (db.list_services() -> checked_status).
+    maintenance = [f"{s['name']} (checks say {s['checked_status']})"
+                   for s in services if s["in_maintenance"]]
     open_incidents = db.count_open_incidents()
     if down:
         add("crit", f"Down: {', '.join(down)}", "admin_services", "Services")
     if degraded:
         add("warn", f"Degraded: {', '.join(degraded)}", "admin_services", "Services")
+    if maintenance:
+        add("warn", f"In maintenance: {', '.join(maintenance)}", "admin_maintenance", "Maintenance")
     if open_incidents:
         add("warn", f"{plural(open_incidents, 'open incident')}", "admin_incidents", "Incidents")
-    if not (down or degraded or open_incidents):
+    if not (down or degraded or maintenance or open_incidents):
         add("ok", "Every service is up and no incident is open", "admin_services", "Services")
 
     unread = db.count_unread_problem_reports() + db.count_unseen_user_messages()

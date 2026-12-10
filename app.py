@@ -1222,8 +1222,10 @@ def _enrich_services(services):
         s["uptime"] = uptimes.get(s["id"])
         s["uptime_strip"] = strips.get(s["id"])
         s["uptime_strip_html"] = strip_markup.get(s["id"])
-        s["in_grace_period"] = health._within_grace_period(s)
-        s["retrying"] = s["id"] in health._retry_in_progress
+        # During a maintenance window a visitor sees "Maintenance" and nothing else:
+        # the check still runs, but its grace period and retries are not their concern.
+        s["in_grace_period"] = not s["in_maintenance"] and health._within_grace_period(s)
+        s["retrying"] = not s["in_maintenance"] and s["id"] in health._retry_in_progress
         s["open_reports_count"] = open_reports.get(s["id"], 0)
         s["run_target_label"] = _run_target_label(s["run_target"]) if s["show_run_target_public"] else None
         s["dependency_names"] = [

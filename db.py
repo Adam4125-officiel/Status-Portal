@@ -278,6 +278,90 @@ _STATUS_DAILY_FROM_HISTORY_SQL = """
 """
 
 
+def _pre_window_state(window):
+    return (window["pre_status"] or "operational", window["pre_manual_override"] or 0)
+
+
+def _snapshot_before_overlap(window, windows):
+    """Follows a window's pre-window snapshot back through overlapping windows. Before
+    2.1.1, a window that started while another one already covered the service
+    snapshotted that one's ('maintenance', 1) instead of the real state; the real
+    state is in the snapshot of the window that was already in progress. Stops at a
+    window nothing else was in progress for - that snapshot is what the service
+    really was (possibly a 'maintenance' the admin had set by hand)."""
+    seen = {window["id"]}
+    while _pre_window_state(window) == ("maintenance", 1):
+        earlier = [w for w in windows if w["id"] not in seen
+                   and w["starts_at"] <= window["starts_at"] < w["ends_at"]]
+        if not earlier:
+            break
+        window = min(earlier, key=lambda w: (w["starts_at"], w["id"]))
+        seen.add(window["id"])
+    return _pre_window_state(window)
+
+
+def _migrate_maintenance_off_services(conn):
+    """Gives back the services a maintenance window had written 'maintenance' +
+    manual_override=1 into, up to 2.1.0. That is derived from the windows now (see
+    list_services()), so a row still holding it would stay in maintenance with its
+    checks switched off.
+
+    Keyed on the snapshots themselves, not on a "done once" marker: only 2.1.0 and
+    earlier write pre_status/pre_manual_override, and this clears them once it has
+    used them. So it runs on every start and normally finds nothing, but it also
+    catches an install rolled back to 2.1.0 and updated again - the updater's
+    rollback restores the code, never the database, and a window that started under
+    2.1.0 in between wrote into the service again. (2.1.1-rc.2 used a marker and
+    would have missed that.) An old backup restored later is caught the same way.
+
+    Only rows holding exactly ('maintenance', 1) are touched, and only when a window
+    with a snapshot put them there:
+      - such a window still in progress covers the service: its state goes back to
+        what the last-started of those windows snapshotted (the service keeps
+        reading 'maintenance' until the window ends, from the window itself);
+      - or none is in progress but the last one to end put ('maintenance', 1) back:
+        the overlapping-windows bug, which left services stuck for good.
+    Either way the snapshot is followed back through overlapping windows to the real
+    state (_snapshot_before_overlap). A 'maintenance' the admin set by hand with
+    "Force" - before a window, or after one ended cleanly - is left alone."""
+    windows_by_service = {}
+    for row in conn.execute("""
+        SELECT w.id, w.starts_at, w.ends_at, w.ended, mws.service_id,
+               mws.pre_status, mws.pre_manual_override
+        FROM maintenance_window_services mws JOIN maintenance_windows w ON w.id = mws.window_id
+        WHERE w.applied = 1 AND mws.pre_status IS NOT NULL
+    """).fetchall():
+        windows_by_service.setdefault(row["service_id"], []).append(dict(row))
+    has_legacy = conn.execute(
+        "SELECT 1 FROM maintenance_windows WHERE pre_status IS NOT NULL LIMIT 1").fetchone()
+    if not windows_by_service and not has_legacy:
+        return
+    with conn:
+        stuck = conn.execute(
+            "SELECT id FROM services WHERE status='maintenance' AND manual_override=1").fetchall()
+        for (service_id,) in stuck:
+            windows = windows_by_service.get(service_id)
+            if not windows:
+                continue
+            in_progress = [w for w in windows if not w["ended"]]
+            if in_progress:
+                last = max(in_progress, key=lambda w: (w["starts_at"], w["id"]))
+            else:
+                last = max(windows, key=lambda w: (w["ends_at"], w["id"]))
+                if _pre_window_state(last) != ("maintenance", 1):
+                    continue  # that window put back something else: set by hand since
+            status, manual_override = _snapshot_before_overlap(last, windows)
+            if (status, manual_override) != ("maintenance", 1):
+                conn.execute("UPDATE services SET status=?, manual_override=? WHERE id=?",
+                             (status, manual_override, service_id))
+        # Used up: from here on a ('maintenance', 1) row with no snapshot behind it is
+        # the admin's own choice, and the next start must leave it alone.
+        conn.execute("UPDATE maintenance_window_services SET pre_status=NULL, "
+                     "pre_manual_override=NULL WHERE pre_status IS NOT NULL")
+        conn.execute("UPDATE maintenance_windows SET pre_status=NULL, "
+                     "pre_manual_override=NULL WHERE pre_status IS NOT NULL")
+
+
 def _backfill_status_daily(conn, is_new_install=False):
     """Fills status_daily from status_history, once: on the first start of a version
     that has the table, so an upgraded install keeps the uptime it already had.
@@ -967,6 +1051,7 @@ def init_db():
     conn.commit()
 
     _backfill_status_daily(conn, is_new_install)
+    _migrate_maintenance_off_services(conn)
     _clean_non_email_contacts(conn)
     _drop_retired_indexes(conn)
 
@@ -1082,18 +1167,69 @@ def parse_int(raw, default=None, minimum=0, maximum=MAX_SQLITE_INT):
 
 
 # ---------- Services ----------
+# Maintenance is derived at read time, never stored in services.status. A service is
+# in maintenance while at least one window covering it is in progress (applied=1,
+# ended=0 - the same test the public "In progress" badge, the device API and the
+# Discord bot use for the window itself, so a card and its window can't disagree).
+# Every row list_services()/get_service() return therefore carries:
+#
+#   status          'maintenance' while covered, else the stored status - what every
+#                   visitor-facing reader (public page, /api/status, device API,
+#                   Discord, kiosk) shows, unchanged from before.
+#   checked_status  the stored status: the last check's result, or what the admin set
+#                   by hand. The health loop and the admin service form read this one.
+#   in_maintenance  True while covered.
+#
+# Before 2.1.1 a window wrote 'maintenance' + manual_override=1 into the row and put
+# a snapshot back when it ended. Two overlapping windows snapshotted each other and
+# left the service stuck in maintenance for good, and an integration still opened an
+# incident during a window (docs/HISTORY.md -> "Maintenance that still opened an
+# incident"). Nothing is written to a service by a window any more, so there is
+# nothing to restore and nothing to get out of step.
+_ACTIVE_MAINTENANCE_SQL = """
+    SELECT DISTINCT mws.service_id FROM maintenance_window_services mws
+    JOIN maintenance_windows w ON w.id = mws.window_id
+    WHERE w.applied = 1 AND w.ended = 0
+"""
+
+
+def _with_maintenance(conn, rows):
+    """Turns service rows into dicts carrying the derived maintenance state (see the
+    comment above). One query for the whole list."""
+    services = [dict(r) for r in rows]
+    if not services:
+        return services
+    covered = {r[0] for r in conn.execute(_ACTIVE_MAINTENANCE_SQL).fetchall()}
+    for s in services:
+        s["checked_status"] = s["status"]
+        s["in_maintenance"] = s["id"] in covered
+        if s["in_maintenance"]:
+            s["status"] = "maintenance"
+    return services
+
+
+def services_in_maintenance():
+    """The ids of every service an in-progress window covers right now."""
+    conn = get_db()
+    ids = {r[0] for r in conn.execute(_ACTIVE_MAINTENANCE_SQL).fetchall()}
+    conn.close()
+    return ids
+
+
 def list_services():
     conn = get_db()
     rows = conn.execute("SELECT * FROM services ORDER BY sort_order, id").fetchall()
+    services = _with_maintenance(conn, rows)
     conn.close()
-    return [dict(r) for r in rows]
+    return services
 
 
 def get_service(service_id):
     conn = get_db()
     row = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
+    services = _with_maintenance(conn, [row] if row else [])
     conn.close()
-    return dict(row) if row else None
+    return services[0] if services else None
 
 
 def _slow_threshold_ms(data):
@@ -1205,13 +1341,19 @@ def update_service_status_from_check(service_id, status, response_ms):
     conn.close()
 
 
-def record_check_result(service_id, status, response_ms):
+def record_check_result(service_id, status, response_ms, in_maintenance=False):
     """One health-check result: the service's current state and its history row in a
     single transaction, so a crash cannot leave one without the other. Same rules as
     update_service_status_from_check() (manual_override services keep their state)
-    plus record_status_history() (the history row is written regardless)."""
+    plus record_status_history() (the history row is written regardless).
+
+    in_maintenance: the service row still gets the real result (the admin side shows
+    it), but the history row is recorded as 'maintenance', which the uptime figures
+    leave out - planned work must not count as an outage. Before 2.1.1 no check ran
+    during a window at all, so those days simply had fewer checks."""
     conn = get_db()
     now = now_iso()
+    history_status = "maintenance" if in_maintenance else status
     with conn:
         conn.execute("""
             UPDATE services SET status=?, response_ms=?, last_checked=?
@@ -1219,8 +1361,8 @@ def record_check_result(service_id, status, response_ms):
         """, (status, response_ms, now, service_id))
         conn.execute("""
             INSERT INTO status_history (service_id, status, response_ms, checked_at) VALUES (?, ?, ?, ?)
-        """, (service_id, status, response_ms, now))
-        _add_to_daily(conn, service_id, status, response_ms, now)
+        """, (service_id, history_status, response_ms, now))
+        _add_to_daily(conn, service_id, history_status, response_ms, now)
     conn.close()
 
 
@@ -2085,9 +2227,9 @@ def create_maintenance_window(data, service_ids=None):
 
 def update_maintenance_window(mid, data, service_ids=None):
     """service_ids left as None means "leave the associated services alone" - the
-    admin route only ever passes an explicit list before a window has been
-    applied (see app.py), to avoid migrating an in-progress override's
-    pre_status/pre_manual_override snapshot to a different service mid-flight."""
+    admin route only passes an explicit list before a window has started (see
+    routes/admin_content.py): the "Maintenance started" notification already named
+    the services it had then, and the matching "ended" one should name the same."""
     conn = get_db()
     conn.execute("""
         UPDATE maintenance_windows SET title=?, description=?, starts_at=?, ends_at=? WHERE id=?
@@ -2104,43 +2246,38 @@ def update_maintenance_window(mid, data, service_ids=None):
 
 
 def delete_maintenance_window(mid):
-    """If the window is currently active (applied but not yet ended), restores every
-    associated service first - otherwise deleting an in-progress window would leave
-    them stuck showing 'maintenance' forever."""
-    window = get_maintenance_window(mid)
-    if window and window["applied"] and not window["ended"]:
-        _restore_all_services_from_maintenance(mid)
+    """Deleting a window in progress takes its services out of maintenance at once:
+    the state is derived from the windows (see list_services()), so there is nothing
+    of the service's to put back."""
     conn = get_db()
     conn.execute("DELETE FROM maintenance_windows WHERE id=?", (mid,))
     conn.commit()
     conn.close()
 
 
-def _restore_all_services_from_maintenance(window_id):
-    conn = get_db()
-    rows = conn.execute(
-        "SELECT * FROM maintenance_window_services WHERE window_id=?", (window_id,)
-    ).fetchall()
-    for row in rows:
-        conn.execute("""
-            UPDATE services SET status=?, manual_override=? WHERE id=?
-        """, (row["pre_status"] or "operational", row["pre_manual_override"] or 0, row["service_id"]))
-    conn.execute("UPDATE maintenance_windows SET ended=1 WHERE id=?", (window_id,))
-    conn.commit()
-    conn.close()
-
-
 def process_maintenance_windows():
-    """Called once per health-check cycle. Starts any window whose start time has
-    passed (snapshotting the service's current status/manual_override so it can be
-    restored exactly), and ends any window whose end time has passed. While a window
-    is active the service is forced to manual_override=1, so the regular auto-check
-    loop leaves its status alone for the duration. Returns a list of
-    {"event": "maintenance_started"|"maintenance_ended", "service": ..., "window": ...}
-    for anything that changed, so callers can fire notifications off the back of it."""
+    """Called once per health-check cycle (and straight after an admin saves a window).
+    Marks a window applied once its start time has passed and ended once its end time
+    has, and returns what changed as
+    {"event": "maintenance_started"|"maintenance_ended", "service": ..., "window": ...},
+    one per covered service, so the caller can send the notifications.
+
+    Those two flags are all it writes. Whether a service is in maintenance is read
+    from them (list_services()), never written into the service itself, which is why
+    two overlapping windows just work: the service stays covered while either is in
+    progress. The pre_status/pre_manual_override columns are what this used to
+    snapshot and restore before 2.1.1; they are no longer written, and only
+    _migrate_maintenance_off_services() reads (then clears) what 2.1.0 left in them."""
     now = now_iso()
     events = []
     conn = get_db()
+
+    def covered_services(window_id):
+        return [dict(r) for r in conn.execute("""
+            SELECT s.* FROM maintenance_window_services mws
+            JOIN services s ON s.id = mws.service_id
+            WHERE mws.window_id=? ORDER BY s.sort_order, s.id
+        """, (window_id,)).fetchall()]
 
     # Deliberately not filtering on ends_at here: a window entirely missed (e.g. the
     # app was down for its whole scheduled span) should still get applied and then
@@ -2151,52 +2288,21 @@ def process_maintenance_windows():
     """, (now,)).fetchall()
     for row in due_to_start:
         window = dict(row)
-        service_ids = [r["service_id"] for r in conn.execute(
-            "SELECT service_id FROM maintenance_window_services WHERE window_id=?", (window["id"],)
-        ).fetchall()]
-        if not service_ids:
+        services = covered_services(window["id"])
+        if not services:
             conn.execute("UPDATE maintenance_windows SET applied=1, ended=1 WHERE id=?", (window["id"],))
             continue
         conn.execute("UPDATE maintenance_windows SET applied=1 WHERE id=?", (window["id"],))
-        for service_id in service_ids:
-            service = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
-            if not service:
-                conn.execute(
-                    "DELETE FROM maintenance_window_services WHERE window_id=? AND service_id=?",
-                    (window["id"], service_id))
-                continue
-            service = dict(service)
-            conn.execute("""
-                UPDATE maintenance_window_services SET pre_status=?, pre_manual_override=?
-                WHERE window_id=? AND service_id=?
-            """, (service["status"], service["manual_override"], window["id"], service_id))
-            if service_id == service_ids[0]:
-                # Also mirrored onto the legacy single-service columns for the
-                # *primary* service, so a plain read of the maintenance_windows row
-                # (no join needed) still shows a sensible pre_status/pre_manual_override,
-                # exactly as before multi-service support existed.
-                conn.execute("""
-                    UPDATE maintenance_windows SET pre_status=?, pre_manual_override=? WHERE id=?
-                """, (service["status"], service["manual_override"], window["id"]))
-            conn.execute("UPDATE services SET status='maintenance', manual_override=1 WHERE id=?", (service_id,))
-            events.append({"event": "maintenance_started", "service": service, "window": window})
+        events.extend({"event": "maintenance_started", "service": s, "window": window} for s in services)
 
     due_to_end = conn.execute("""
         SELECT * FROM maintenance_windows WHERE applied=1 AND ended=0 AND ends_at <= ?
     """, (now,)).fetchall()
     for row in due_to_end:
         window = dict(row)
-        service_rows = conn.execute(
-            "SELECT * FROM maintenance_window_services WHERE window_id=?", (window["id"],)
-        ).fetchall()
         conn.execute("UPDATE maintenance_windows SET ended=1 WHERE id=?", (window["id"],))
-        for srow in service_rows:
-            service = conn.execute("SELECT * FROM services WHERE id=?", (srow["service_id"],)).fetchone()
-            conn.execute("""
-                UPDATE services SET status=?, manual_override=? WHERE id=?
-            """, (srow["pre_status"] or "operational", srow["pre_manual_override"] or 0, srow["service_id"]))
-            if service:
-                events.append({"event": "maintenance_ended", "service": dict(service), "window": window})
+        events.extend({"event": "maintenance_ended", "service": s, "window": window}
+                      for s in covered_services(window["id"]))
 
     conn.commit()
     conn.close()

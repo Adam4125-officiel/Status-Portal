@@ -278,8 +278,8 @@
   answers "will Seerr accept this" before a write to somebody else's service, where a
   refusal costs nothing. Don't collapse the two back together.
 - **A notification about several things at once is one notification.**
-  `db.process_maintenance_windows()` reports one event *per service* because that's the
-  granularity the status flip works at - but `health._process_maintenance_and_notify()`
+  `db.process_maintenance_windows()` reports one event *per covered service* - but
+  `health._process_maintenance_and_notify()`
   groups those back up by `(window id, transition)` before sending anything. Looping
   straight over the events sent one message per service down every channel at once
   (Discord webhook, ntfy, admin email *and* each opted-in visitor's email and DM), so

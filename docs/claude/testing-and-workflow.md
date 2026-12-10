@@ -340,6 +340,14 @@ after the merge, not on the feature branch.
    (via `SendUserFile`). A locally-run session usually has full `git`/`gh` access and
    can complete every step directly — this fallback is for when it can't, not a
    replacement for trying the real steps first.
+   **Never "probe" with a throwaway release.** What a cloud session may do has changed
+   from one session to the next: on 2026-12-10 one got a `403` from `gh api -X POST
+   .../releases`, and a later session the same day got a `201` from the same call,
+   which also created the tag server-side. That later session had sent `body=test`
+   with no asset, expecting the refusal, and published a broken `v2.1.1-rc.2` for
+   about three minutes until it patched the body and uploaded the zip. Only call the
+   release endpoint with the real notes, and upload the zip
+   (`uploads.github.com/.../releases/<id>/assets?name=...`) right after.
 
 ## Continuous integration (`.github/workflows/ci.yml`)
 

@@ -31,6 +31,10 @@ whatever you're touching. Do not skim the whole file — that's how rules get mi
 11. `session["logged_in"]` is set in **one** function (`_start_admin_session`). The
     Jellyfin visitor session is a separate identity and must never write it.
 12. A recurring job is a `scheduler.register()` call, not a fourth `while True` thread.
+13. Maintenance is derived from the windows in progress, never written into a service.
+    `db.list_services()` gives `status` (what visitors see) and `checked_status` (what
+    is stored); compare or write back `checked_status`, and open no incident while
+    `health._holds_back_incidents()` says so.
 13. A lockout or rate limit is a `throttle.Limiter`, per client - never one process-wide
     counter. Anyone who can reach the page could otherwise lock the admin out.
 14. `serve_waitress.serve_options()` keeps `clear_untrusted_proxy_headers=False`. waitress
@@ -88,6 +92,7 @@ have bitten someone on exactly that change.
 | Any DB schema change | *`docs/claude/conventions.md`: Conventions* → `_ensure_column()`; *`docs/claude/sessions-caching-db.md`: Sessions/caching* → indexes go in `init_db()`'s list |
 | A new per-service field | *`docs/claude/conventions.md`: Conventions* → "three places, not one" (main form, wizard, Service defaults) |
 | A new setting of any kind | *`docs/claude/conventions.md`: Conventions* → the config split (env var vs DB row), and "a new `PORTAL_*` env var means three files" |
+| A maintenance window, or anything reading a service's status | *`docs/claude/conventions.md`: Conventions* → "Maintenance is derived from the windows" (`status` vs `checked_status`) and the one incident guard, `_holds_back_incidents()` |
 | Anything in `health.py` (`run_health_checks()`) or a status value | *`docs/claude/conventions.md`: Conventions* → `health.py` never imports `app`; level-triggered `_handle_incident_lifecycle`, the `slow` tier, `_merge_api_health`/`_merge_dependency_health` |
 | Anything a request handler calls | *`docs/claude/conventions.md`: Conventions* → no slow I/O in a request handler; *`docs/claude/monitoring.md`: Monitoring architecture*; *`docs/claude/sessions-caching-db.md`: Sessions/caching* |
 | Any lockout or rate limit | *`docs/claude/auth-and-accounts.md`: Sign-in throttling* → three budgets, per client, `throttle.py`; reset each limiter in `tests/conftest.py` |
