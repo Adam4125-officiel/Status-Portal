@@ -1,0 +1,252 @@
+"""Maintenance derived at read time (2.1.1).
+
+A window no longer writes 'maintenance' + manual_override=1 into the service. Whether a
+service is in maintenance is read from the windows in progress (db.list_services()), its
+checks keep running, and nothing opens an incident or sends a down alert while a window
+covers it - from any source. docs/HISTORY.md -> "Maintenance that still opened an
+incident" has how the stored version broke.
+
+The loop tests drive the real run_health_checks() against a real closed port; only the
+sleep between cycles is replaced, so each test decides what happens between them."""
+
+import json
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from test_app import _closed_port_url, _end_maintenance_window_now, _slow_arr_server
+from test_device_api import HEADERS
+from test_device_api import URL as DEVICE_URL
+from test_device_api import _enable as _enable_device_api
+
+import db
+import health as health_module
+import notifications
+
+CYCLE_SLEEP = 98765  # the loop's own sleep; any other value is a retry and really sleeps
+
+
+class _Stop(Exception):
+    pass
+
+
+def _run_cycles(monkeypatch, between):
+    """Runs the real health-check loop for len(between) + 1 cycles. between[i] runs after
+    cycle i+1, in place of the sleep before the next one."""
+    steps = list(between)
+    real_sleep = time.sleep
+
+    def fake_sleep(seconds):
+        if seconds != CYCLE_SLEEP:
+            return real_sleep(seconds)
+        if not steps:
+            raise _Stop
+        steps.pop(0)()
+
+    monkeypatch.setattr(health_module.config, "CHECK_INTERVAL_SECONDS", CYCLE_SLEEP)
+    monkeypatch.setattr(health_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(health_module, "_check_low_disk_space", lambda snapshot: None)
+    monkeypatch.setattr(health_module.monitoring, "get_resource_snapshot", dict)
+    with pytest.raises(_Stop):
+        health_module.run_health_checks()
+
+
+def _window(service_id, title="Planned work"):
+    now = datetime.now(timezone.utc)
+    return db.create_maintenance_window({
+        "title": title,
+        "starts_at": (now - timedelta(minutes=5)).isoformat(),
+        "ends_at": (now + timedelta(hours=1)).isoformat(),
+    }, [service_id])
+
+
+def _down_service(name="Bazarr", **extra):
+    for service in db.list_services():
+        db.delete_service(service["id"])
+    data = {"name": name, "url": "http://bazarr.example", "auto_check": 1,
+            "check_url": _closed_port_url(), "auto_incident": 1, "retry_count": 0}
+    data.update(extra)
+    return db.create_service(data)
+
+
+def _incidents(sid):
+    conn = db.get_db()
+    rows = conn.execute("SELECT * FROM incidents WHERE service_id=?", (sid,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    calls = []
+    monkeypatch.setattr(notifications, "notify_async",
+                        lambda title, msg, **kw: calls.append((kw.get("kind"), title)))
+    return calls
+
+
+def test_overlapping_windows_open_nothing_until_the_last_one_ends(isolated_db, monkeypatch, sent):
+    """The whole decision in one run of the real loop: a service that is really down,
+    with auto_incident on *and* a linked integration with auto_incident on (the Bazarr
+    setup), under two overlapping windows. No incident and no down alert from either
+    source while any window covers it; the public side says 'maintenance' while the
+    stored status says 'down'; and exactly one incident, with one alert, on the first
+    cycle after the last window ends."""
+    sid = _down_service()
+    db.create_integration({"name": "Bazarr", "kind": "arr", "base_url": _closed_port_url(),
+                            "api_key": "k", "enabled": 1, "service_id": sid, "auto_incident": 1})
+    first = _window(sid, "First")
+    windows = {}
+
+    def during(label):
+        def check():
+            service = db.get_service(sid)
+            assert service["status"] == "maintenance", label
+            assert service["checked_status"] == "down", label  # the check really ran
+            assert service["manual_override"] == 0, label
+            assert _incidents(sid) == [], label
+            assert not any(kind == "down" for kind, _ in sent), label
+        return check
+
+    def open_second():
+        during("after cycle 1")()
+        windows["second"] = _window(sid, "Second")
+
+    def end_first():
+        during("after cycle 2")()
+        _end_maintenance_window_now(first)
+        assert db.get_service(sid)["status"] == "maintenance"  # the second still covers it
+
+    def end_second():
+        during("after cycle 3")()
+        _end_maintenance_window_now(windows["second"])
+
+    _run_cycles(monkeypatch, [open_second, end_first, end_second])
+
+    incidents = _incidents(sid)
+    assert len(incidents) == 1 and incidents[0]["status"] == "investigating"
+    assert [title for kind, title in sent if kind == "down"] == ["Bazarr is down"]
+    assert db.get_service(sid)["status"] == "down"
+    started = [title for kind, title in sent if kind == "maintenance" and "started" in title]
+    assert started == ["Maintenance started: Bazarr", "Maintenance started: Bazarr"]
+
+
+def test_checks_during_a_window_are_left_out_of_uptime(isolated_db, monkeypatch, sent):
+    """The checks run, and their history rows say 'maintenance', so planned downtime
+    doesn't count as an outage."""
+    sid = _down_service()
+    _window(sid)
+    _run_cycles(monkeypatch, [lambda: None])
+    assert db.get_uptime_percentage(sid) is None  # nothing counted, nothing against it
+    daily = db.get_daily_history()[sid]
+    (checks, down, maintenance), = daily.values()
+    assert (checks, down, maintenance) == (2, 0, 2)
+
+
+def test_an_incident_open_before_the_window_resolves_during_it(isolated_db, monkeypatch, sent):
+    """Only the open side is held back. The web check's resolve side still runs, so an
+    incident opened before the window closes when the service answers again - it reads
+    the *stored* status as the previous one, not the 'maintenance' visitors see."""
+    sid = _down_service()
+    _run_cycles(monkeypatch, [])
+    (incident,) = _incidents(sid)
+
+    _window(sid)
+    server, url = _slow_arr_server(0)
+    try:
+        conn = db.get_db()
+        conn.execute("UPDATE services SET check_url=? WHERE id=?", (url, sid))
+        conn.commit()
+        conn.close()
+        _run_cycles(monkeypatch, [])
+    finally:
+        server.shutdown()
+    assert db.get_incident(incident["id"])["status"] == "resolved"
+    assert db.get_service(sid)["status"] == "maintenance"
+    assert db.get_service(sid)["checked_status"] == "operational"
+
+
+def test_no_retries_during_a_window(isolated_db):
+    """A failed check is retried to avoid a false alarm - there is no alarm to avoid
+    during a window, and a retry would only show "retrying" over "Maintenance"."""
+    sid = _down_service(retry_count=3, retry_interval_seconds=2)
+    _window(sid)
+    db.process_maintenance_windows()
+    started = time.monotonic()
+    status, _ = health_module._check_service_status(db.get_service(sid))
+    assert status == "down"
+    assert time.monotonic() - started < 1.5
+
+
+def test_a_dependency_in_maintenance_doesnt_degrade_its_dependents(isolated_db):
+    """Same as before 2.1.1, when the dependency's row said 'maintenance': the loop's
+    dependency snapshot reads the displayed status, so a dependency that is down inside
+    its own window doesn't drag the services that depend on it to 'degraded'."""
+    dep = _down_service("NAS")
+    server, url = _slow_arr_server(0)
+    try:
+        app = db.create_service({"name": "Jellyfin", "url": "", "auto_check": 1,
+                                  "check_url": url, "retry_count": 0})
+        db.set_service_dependencies(app, [dep])
+        db.record_check_result(dep, "down", None)
+        _window(dep)
+        db.process_maintenance_windows()
+        services = db.list_services()
+        status_by_id = {s["id"]: s["status"] for s in services}
+        health_module._check_and_record_service(next(s for s in services if s["id"] == app),
+                                                status_by_id)
+    finally:
+        server.shutdown()
+    assert db.get_service(app)["status"] == "operational"
+
+
+def test_every_visitor_facing_output_still_says_maintenance(client):
+    """External readers - /api/status, the device API (Status-ESP, the Jelly Portal
+    plugin), the badges, the public page - see exactly what they saw before 2.1.1:
+    'maintenance', and manual_override 1 on /api/status. What the check really says
+    stays on the admin side."""
+    sid = _down_service()
+    db.record_check_result(sid, "down", None)
+    _window(sid)
+    db.process_maintenance_windows()
+
+    published = next(s for s in client.get("/api/status").get_json()["services"] if s["id"] == sid)
+    assert published["status"] == "maintenance"
+    assert published["manual_override"] == 1
+    assert published["retrying"] is False and published["in_grace_period"] is False
+    assert "checked_status" not in published and "in_maintenance" not in published
+    assert client.get("/api/status").get_json()["overall"] == "maintenance"
+
+    _enable_device_api()
+    summary = json.loads(client.get(DEVICE_URL + "?services=all", headers=HEADERS).get_data(as_text=True))
+    assert summary["services"]["maintenance"] == 1 and summary["services"]["down"] == 0
+    assert [i["status"] for i in summary["services"]["items"]] == ["maintenance"]
+
+    assert b">maintenance</text>" in client.get(f"/badge/{sid}.svg").data
+    assert b">maintenance</text>" in client.get("/badge.svg").data
+    page = client.get("/").get_data(as_text=True)
+    assert "Maintenance" in page and ">Down<" not in page
+
+
+def test_the_admin_sees_what_the_checks_really_say(client):
+    sid = _down_service()
+    db.record_check_result(sid, "down", None)
+    _window(sid)
+    db.process_maintenance_windows()
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+
+    assert "(checks: down)" in client.get("/admin/services").get_data(as_text=True)
+    assert "In maintenance: Bazarr (checks say down)" in client.get("/admin").get_data(as_text=True)
+    form = client.get(f"/admin/services/{sid}/edit").get_data(as_text=True)
+    # The form is prefilled with the stored status - saving it must not write
+    # 'maintenance' into the service.
+    assert '<option value="down" selected' in form
+    assert '<option value="maintenance" selected' not in form
+
+
+def test_deleting_a_window_in_progress_ends_the_maintenance_at_once(isolated_db):
+    sid = _down_service()
+    db.record_check_result(sid, "down", None)
+    mid = _window(sid)
+    db.process_maintenance_windows()
+    db.delete_maintenance_window(mid)
+    assert db.get_service(sid)["status"] == "down"

@@ -113,14 +113,10 @@ def _refresh_integration_cache():
             linked_service = db.get_service(integ["service_id"])
             if linked_service and _within_grace_period(linked_service):
                 continue
-            # A service under manual_override (an active maintenance window, or a
-            # status the admin set by hand) is skipped by its own web check, so its
-            # integration must not open an incident either - that is how a scheduled
-            # Bazarr maintenance kept opening "Bazarr is unreachable" (docs/HISTORY.md
-            # -> "Maintenance that still opened an incident"). Only the open side is
-            # held back: an incident already open before the window still resolves
-            # when the integration recovers, or it would stay open forever.
-            if linked_service and linked_service["manual_override"] and status["reachable"] is False:
+            # How a scheduled Bazarr maintenance kept opening "Bazarr is
+            # unreachable": see _holds_back_incidents(). Only the open side is held
+            # back - an incident already open before the window still resolves.
+            if linked_service and _holds_back_incidents(linked_service) and status["reachable"] is False:
                 continue
             _handle_integration_incident_lifecycle(integ, previous["status"]["reachable"], status["reachable"])
 
@@ -231,12 +227,13 @@ def _service_list_phrase(names):
 def _process_maintenance_and_notify():
     """Also called directly from routes/admin_content.py's admin_maintenance_new()/admin_maintenance_edit()
     (a request handler), not just from the health-check loop below - db.process_
-    maintenance_windows() above already applied the actual status flip by the time
-    this loop runs, so backgrounding only the notify() call doesn't delay that; see
-    those routes' own comments for why the flip itself has to stay synchronous.
+    maintenance_windows() marks the window started/ended (which is what puts its
+    services in or out of maintenance, see db.list_services()) before this returns,
+    and only the notify() calls are backgrounded; see those routes' own comments for
+    why marking the window has to stay synchronous.
 
-    db.process_maintenance_windows() reports one event *per service*, because that is
-    what the status flip operates on. Notifications are grouped back up to one per
+    db.process_maintenance_windows() reports one event *per service* it covers.
+    Notifications are grouped back up to one per
     window and per transition before anything is sent: a window covering five services
     is one thing that happened, and announcing it five times over is how an admin's
     inbox (and every opted-in visitor's) gets five identical-looking emails in a row."""
@@ -294,6 +291,23 @@ def _within_grace_period(service):
     good enough since they're expected to start around the same time)."""
     grace = service.get("startup_grace_seconds") or 0
     return grace > 0 and (time.monotonic() - _APP_START) < grace
+
+
+def _holds_back_incidents(service):
+    """True while nothing may *open* an automatic incident on this service, from any
+    source - its own web check (_check_and_record_service) or a linked integration
+    (_refresh_integration_cache). The one rule for both, so they can't drift apart
+    again (docs/HISTORY.md -> "Maintenance that still opened an incident"):
+
+    - in_maintenance: a window covers it. Its check still runs and is recorded, but
+      a planned outage is not an incident. If it is still down when the window ends,
+      the level-triggered open side catches it on the next cycle.
+    - manual_override: the admin set its status by hand, so its web check doesn't
+      run at all, and its integration must not contradict that.
+
+    Only the open side is held back. An incident already open before the window
+    still resolves when the service recovers, or it would stay open forever."""
+    return bool(service.get("in_maintenance") or service.get("manual_override"))
 
 
 TCP_CHECK_TIMEOUT_SECONDS = 5
@@ -374,7 +388,10 @@ def _check_service_status(service):
     this loop can block for up to retry_count * retry_interval_seconds."""
     check_type = service.get("check_type") or "http"
     status, elapsed_ms = _run_single_check(service["check_url"], service["slow_threshold_ms"], check_type)
-    retries_left = service.get("retry_count") or 0
+    # No retries during a maintenance window: nothing is opened or announced from
+    # the result anyway, and a retry would only hold a worker slot and light up
+    # "retrying" for something the public side is showing as maintenance.
+    retries_left = 0 if service.get("in_maintenance") else (service.get("retry_count") or 0)
     interval = service.get("retry_interval_seconds") or 0
     try:
         while status == "down" and retries_left > 0:
@@ -598,14 +615,17 @@ def _check_and_record_service(s, status_by_id):
     try:
         if not s["auto_check"] or s["manual_override"] or not s["check_url"]:
             return
-        previous_status = s["status"]
+        # The stored status, not the displayed one: during a window s["status"] reads
+        # 'maintenance' (db.list_services()), and the resolve side below needs to see
+        # a 'down' that was recorded before or during it.
+        previous_status = s["checked_status"]
         status, elapsed_ms = _check_service_status(s)
         status = _merge_api_health(status, s.get("api_health_mode", "off"),
                                     _linked_integration_reachable(s["id"]))
         dependency_statuses = [status_by_id.get(dep_id) for dep_id in db.get_service_dependencies(s["id"])]
         status = _merge_dependency_health(status, dependency_statuses)
         try:
-            db.record_check_result(s["id"], status, elapsed_ms)
+            db.record_check_result(s["id"], status, elapsed_ms, in_maintenance=s["in_maintenance"])
         except sqlite3.IntegrityError:
             # The service was deleted while its check was in flight (a TCP check on a
             # closed port takes 5 s, which widens the window): the history row's
@@ -622,7 +642,8 @@ def _check_and_record_service(s, status_by_id):
         # auto-incident escalation is held back during the grace window, so a
         # service that's still booting doesn't get an incident opened on it.
         if s["auto_incident"] and not _within_grace_period(s):
-            _handle_incident_lifecycle(s, previous_status, status)
+            _handle_incident_lifecycle(s, previous_status, status,
+                                       may_open=not _holds_back_incidents(s))
     except Exception:
         _logger.exception("health check failed for service '%s'", s.get("name", "?"))
 
@@ -656,16 +677,18 @@ def run_health_checks():
     while True:
         try:
             # Runs before the per-service checks below, so a window that just started
-            # (setting manual_override=1) is already in effect for this same cycle's
-            # loop - otherwise a service being intentionally taken down for maintenance
-            # could get a spurious auto-incident opened in the same instant its window begins.
+            # is already in effect (in_maintenance) for this same cycle's loop -
+            # otherwise a service being intentionally taken down for maintenance could
+            # get a spurious auto-incident opened in the same instant its window begins.
             _process_maintenance_and_notify()
             services = db.list_services()
             # A fixed pre-loop snapshot, not a live re-query mid-loop - otherwise
             # whether a dependency's fresh-this-cycle status is visible would
             # silently depend on iteration order (already processed vs. not yet).
             # Caps dependency staleness at one check interval, same as everything
-            # else here already tolerates.
+            # else here already tolerates. The displayed status on purpose: a
+            # dependency that is down inside its own maintenance window reads
+            # 'maintenance' here, and doesn't degrade the services that depend on it.
             status_by_id = {row["id"]: row["status"] for row in services}
             # Bounded to config.HEALTH_CHECK_WORKERS rather than one thread per
             # service - a service with retry_count set can hold its own slot for
@@ -702,7 +725,7 @@ def run_health_checks():
         time.sleep(config.CHECK_INTERVAL_SECONDS)
 
 
-def _handle_incident_lifecycle(service, previous_status, new_status):
+def _handle_incident_lifecycle(service, previous_status, new_status, may_open=True):
     """Auto-opens an incident whenever a service is down and doesn't already have one
     open, and auto-resolves it the moment it recovers. Only hard 'down' transitions
     ever resolve - 'degraded' is left for a human to judge, since a single slow
@@ -718,9 +741,12 @@ def _handle_incident_lifecycle(service, previous_status, new_status):
     grace period elapses, previous_status is already 'down' and an edge-trigger
     would never see a fresh transition again - the service could stay down forever
     with no incident ever opening. Caught by live-testing the grace period feature
-    against a real always-refusing HTTP server (2026-07-23), not by unit tests."""
+    against a real always-refusing HTTP server (2026-07-23), not by unit tests.
+
+    may_open=False (see _holds_back_incidents) skips the open side and its alert only;
+    a 'down' result then does nothing at all, and a recovery still resolves."""
     if new_status == "down":
-        if not db.get_open_auto_incident_for_service(service["id"]):
+        if may_open and not db.get_open_auto_incident_for_service(service["id"]):
             incident_id = db.create_auto_incident(
                 service["id"], f"{service['name']} is unreachable", "investigating")
             db.create_incident_update(

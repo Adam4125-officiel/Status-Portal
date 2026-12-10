@@ -306,9 +306,8 @@ def test_incident_with_no_service_stays_general(isolated_db):
 
 
 def test_maintenance_window_multi_service_applies_and_restores_independently(isolated_db):
-    """Two services in one window must each get their own pre_status snapshot and
-    restore independently - a shared single pre_status/pre_manual_override (the old
-    single-service schema) would corrupt one of them."""
+    """Two services in one window each read 'maintenance' while it runs and their own
+    stored status after it ends - nothing of theirs is overwritten in between."""
     services = db.list_services()
     s1, s2 = services[0]["id"], services[1]["id"]
     db.update_service(s1, {**db.get_service(s1), "status": "operational"})
@@ -331,8 +330,83 @@ def test_maintenance_window_multi_service_applies_and_restores_independently(iso
     conn.close()
     events = db.process_maintenance_windows()
     assert len(events) == 2
-    assert db.get_service(s1)["status"] == "operational"  # each restored to its own pre-status
+    assert db.get_service(s1)["status"] == "operational"  # each back to its own status
     assert db.get_service(s2)["status"] == "degraded"
+
+
+def _end_window(mid):
+    conn = db.get_db()
+    conn.execute("UPDATE maintenance_windows SET ends_at='2000-01-02T00:00' WHERE id=?", (mid,))
+    conn.commit()
+    conn.close()
+
+
+def test_overlapping_maintenance_windows_dont_leave_the_service_stuck(isolated_db):
+    """The 2.1.1 overlap bug (docs/HISTORY.md -> "Maintenance that still opened an
+    incident"): a second window started while the first was running snapshotted the
+    first one's 'maintenance'/manual_override=1, and put that back when it ended
+    last - the service stayed in maintenance for good. Maintenance is derived from
+    the windows now, so it holds while either runs and is gone once both have ended,
+    whichever order they end in."""
+    sid = db.list_services()[0]["id"]
+    db.update_service(sid, {"name": "Bazarr", "url": "", "status": "operational"})
+    first = db.create_maintenance_window({"service_id": sid, "title": "A",
+                                          "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00"})
+    db.process_maintenance_windows()
+    second = db.create_maintenance_window({"service_id": sid, "title": "B",
+                                           "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00"})
+    db.process_maintenance_windows()
+    assert db.get_service(sid)["status"] == "maintenance"
+
+    _end_window(first)
+    db.process_maintenance_windows()
+    assert db.get_service(sid)["status"] == "maintenance"  # B still covers it
+    assert db.services_in_maintenance() == {sid}
+
+    _end_window(second)
+    db.process_maintenance_windows()
+    service = db.get_service(sid)
+    assert service["status"] == "operational"
+    assert service["in_maintenance"] is False
+    assert service["manual_override"] == 0
+    assert db.services_in_maintenance() == set()
+
+
+def test_a_window_never_writes_to_the_service_row(isolated_db):
+    """status/manual_override stay exactly as the check (or the admin) left them for
+    the whole window; only the rows list_services() hands out read 'maintenance'."""
+    sid = db.list_services()[0]["id"]
+    db.update_service(sid, {"name": "Bazarr", "url": "", "status": "down"})
+    mid = db.create_maintenance_window({"service_id": sid, "title": "A",
+                                        "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00"})
+    db.process_maintenance_windows()
+    conn = db.get_db()
+    stored = conn.execute("SELECT status, manual_override FROM services WHERE id=?", (sid,)).fetchone()
+    conn.close()
+    assert tuple(stored) == ("down", 0)
+    service = db.get_service(sid)
+    assert (service["status"], service["checked_status"], service["in_maintenance"]) == \
+        ("maintenance", "down", True)
+    assert next(s for s in db.list_services() if s["id"] == sid)["status"] == "maintenance"
+    _end_window(mid)
+    db.process_maintenance_windows()
+    assert db.get_service(sid)["status"] == "down"
+
+
+def test_check_results_during_a_window_count_as_maintenance_in_the_history(isolated_db):
+    """The service row gets the real result (the admin sees it); the history row says
+    'maintenance', so the window's checks are left out of the uptime figure."""
+    sid = db.list_services()[0]["id"]
+    db.record_check_result(sid, "operational", 10)
+    db.record_check_result(sid, "down", None, in_maintenance=True)
+    db.record_check_result(sid, "down", None, in_maintenance=True)
+    assert db.get_service(sid)["checked_status"] == "down"
+    assert db.get_uptime_percentage(sid) == 100.0
+    conn = db.get_db()
+    statuses = [r[0] for r in conn.execute(
+        "SELECT status FROM status_history WHERE service_id=? ORDER BY id", (sid,))]
+    conn.close()
+    assert statuses == ["operational", "maintenance", "maintenance"]
 
 
 def test_maintenance_window_delete_while_active_restores_all_services(isolated_db):
@@ -533,10 +607,9 @@ def test_maintenance_window_starts_and_ends(isolated_db):
     assert len(events) == 1
     assert events[0]["event"] == "maintenance_started"
     assert db.get_service(sid)["status"] == "maintenance"
-    assert db.get_service(sid)["manual_override"] == 1
+    assert db.get_service(sid)["manual_override"] == 0  # a window no longer forces it
     window = db.get_maintenance_window(mid)
     assert window["applied"] == 1
-    assert window["pre_status"] == "operational"
 
     # Not due to end yet - re-running shouldn't change anything.
     db.process_maintenance_windows()

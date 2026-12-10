@@ -490,7 +490,7 @@ def admin_maintenance_new():
         # Applies immediately rather than waiting for the next health-check cycle (up
         # to PORTAL_CHECK_INTERVAL_SECONDS later) - matters most for a window whose
         # start time is already in the past (e.g. "this has actually been going on
-        # since two days ago, I forgot to log it"), which should flip the service to
+        # since two days ago, I forgot to log it"), which should put the service in
         # maintenance right now, not minutes from now.
         health._process_maintenance_and_notify()
         flash("Maintenance window scheduled.", "success")

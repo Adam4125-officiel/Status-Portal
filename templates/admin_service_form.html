@@ -26,7 +26,10 @@
   <div class="field">
     <label for="status">Displayed status</label>
     <select id="status" name="status">
-      {% set current = service.status if service else 'operational' %}
+      {# checked_status, not status: during a maintenance window status reads
+         'maintenance' (db.list_services()), and saving this form would write that
+         into the service for good. #}
+      {% set current = service.checked_status if service else 'operational' %}
       <option value="operational" {{ 'selected' if current == 'operational' }}>Operational</option>
       <option value="slow" {{ 'selected' if current == 'slow' }}>Slow</option>
       <option value="degraded" {{ 'selected' if current == 'degraded' }}>Degraded</option>
