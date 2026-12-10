@@ -4,6 +4,6 @@ requests==2.34.2
 waitress==3.0.2
 python-dotenv==1.2.4
 psutil==7.2.2
-pyotp==2.10.0
+pyotp==2.12.4
 qrcode==8.2
 markdown-it-py==4.3.0
