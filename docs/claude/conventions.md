@@ -104,6 +104,13 @@
   incident over it. Measured from `health._APP_START` (process start), not from
   anything service-specific — good enough since services are expected to boot
   around the same time as the portal itself, not something to over-engineer.
+- **A service under `manual_override` (active maintenance window, or a status set by
+  hand) opens no auto-incident from its integration either.** Its own web check
+  already stands down (`_check_and_record_service()` skips it);
+  `_refresh_integration_cache()` must hold back the integration's *open* side to
+  match. Only the open side: an incident already open before the window must still
+  resolve on recovery, so never skip the whole lifecycle call for these services
+  (`docs/HISTORY.md` → "Maintenance that still opened an incident").
 - **`retry_count`/`retry_interval_seconds` (per service) retry a 'down' result inline
   before it's ever recorded, not after.** `health._check_service_status()` wraps
   `health._run_single_check()` — only a `down` outcome is retried (degraded/slow/

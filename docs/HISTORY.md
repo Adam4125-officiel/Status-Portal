@@ -2758,3 +2758,31 @@ least beforehand), and an announcement with `> [!WARNING]` previewed and sent by
 and Discord. Everything worked first time, and rc.1 was promoted to 2.1.0 the same day.
 Still unexercised for real: the alert grouping during an actual multi-service outage,
 and the notification-queue backoff during a real SMTP/Discord outage.
+
+## Maintenance that still opened an incident (2026-12-10, 2.1.1)
+
+Reported by the owner as "one specific service opens an incident during its scheduled
+maintenance, the others don't": Bazarr. On 2026-12-09 a window covered Bazarr, Bazarr
+went down for the work at 06:32 UTC, and the public page showed "Bazarr is unreachable"
+(investigating 06:32, resolved 06:35) right inside the window.
+
+The incident text gave it away: "Automatic status check for 'Bazarr' could not reach
+it" is `_handle_integration_incident_lifecycle()`'s message, not the web check's. A
+maintenance window sets the service to `status='maintenance'` with
+`manual_override=1`, and `_check_and_record_service()` skips any service under
+`manual_override`, so the web check behaved. `_refresh_integration_cache()` only
+checked the startup grace period before calling the integration lifecycle, never
+maintenance, so a linked integration with its own `auto_incident` ticked opened the
+incident anyway. Bazarr was the only service whose integration had that box ticked,
+which is why it looked like a Bazarr-specific bug.
+
+Fixed by holding back the integration's *open* side while the linked service is under
+`manual_override`. The resolve side still runs: an incident already open when the
+window starts has to resolve when the integration answers again, or it would never
+see that edge and stay open for good. Both cases have a test against a genuinely
+closed port and a real maintenance window; the first one fails on 2.1.0.
+
+Found while looking, not fixed here: two maintenance windows that overlap on the same
+service leave it stuck in `maintenance` with `manual_override=1` after both end. The
+second window snapshots the first one's `maintenance` state as its `pre_status`, and
+restores it last. Reproduced in the sandbox (2026-12-10) and noted in `ROADMAP.md`.

@@ -111,8 +111,18 @@ def _refresh_integration_cache():
         _integration_status_cache[integ["id"]] = entry
         if integ["auto_incident"] and integ["service_id"] and previous is not None:
             linked_service = db.get_service(integ["service_id"])
-            if not linked_service or not _within_grace_period(linked_service):
-                _handle_integration_incident_lifecycle(integ, previous["status"]["reachable"], status["reachable"])
+            if linked_service and _within_grace_period(linked_service):
+                continue
+            # A service under manual_override (an active maintenance window, or a
+            # status the admin set by hand) is skipped by its own web check, so its
+            # integration must not open an incident either - that is how a scheduled
+            # Bazarr maintenance kept opening "Bazarr is unreachable" (docs/HISTORY.md
+            # -> "Maintenance that still opened an incident"). Only the open side is
+            # held back: an incident already open before the window still resolves
+            # when the integration recovers, or it would stay open forever.
+            if linked_service and linked_service["manual_override"] and status["reachable"] is False:
+                continue
+            _handle_integration_incident_lifecycle(integ, previous["status"]["reachable"], status["reachable"])
 
     # High-load detection wants a couple of Jellyfin-specific signals (active
     # transcode count, running scheduled tasks like trickplay generation) beyond

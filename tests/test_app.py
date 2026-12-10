@@ -1522,6 +1522,78 @@ def test_integration_lifecycle_stays_level_triggered_with_real_fetches(isolated_
     assert db.get_incident(incident["id"])["status"] == "resolved"
 
 
+def _maintenance_window_around_now(service_id):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return db.create_maintenance_window({
+        "title": "Planned work",
+        "starts_at": (now - timedelta(minutes=5)).isoformat(),
+        "ends_at": (now + timedelta(hours=1)).isoformat(),
+    }, [service_id])
+
+
+def _end_maintenance_window_now(window_id):
+    from datetime import datetime, timedelta, timezone
+    past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    conn = db.get_db()
+    conn.execute("UPDATE maintenance_windows SET ends_at=? WHERE id=?", (past, window_id))
+    conn.commit()
+    conn.close()
+    db.process_maintenance_windows()
+
+
+def test_an_integration_opens_no_incident_while_its_service_is_in_maintenance(isolated_db):
+    """The Bazarr bug: a scheduled maintenance flips the service to manual_override, so
+    its web check stands down - but its integration kept checking and opened "Bazarr is
+    unreachable" the moment Bazarr went down for the work. Real closed port, real
+    maintenance window. Once the window ends and it is still down, the incident does
+    open, on the very next cycle - the lifecycle stays level-triggered."""
+    sid = db.create_service({"name": "Bazarr", "url": "http://bazarr.example"})
+    db.create_integration({"name": "Bazarr", "kind": "arr", "base_url": _closed_port_url(),
+                            "api_key": "k", "enabled": 1, "service_id": sid, "auto_incident": 1})
+    window_id = _maintenance_window_around_now(sid)
+    db.process_maintenance_windows()
+    assert db.get_service(sid)["status"] == "maintenance"
+
+    health_module._refresh_integration_cache()
+    health_module._refresh_integration_cache()
+    health_module._refresh_integration_cache()
+    assert db.get_open_auto_incident_for_service(sid) is None
+
+    _end_maintenance_window_now(window_id)
+    assert not db.get_service(sid)["manual_override"]
+    health_module._refresh_integration_cache()
+    assert db.get_open_auto_incident_for_service(sid) is not None
+
+
+def test_an_incident_open_before_maintenance_still_resolves_during_it(isolated_db):
+    """Only the open side is held back during maintenance. An incident that was already
+    open when the window started must still resolve when the integration answers
+    again - skipping the whole lifecycle would miss that recovery edge, and the
+    incident would then stay open for good."""
+    sid = db.create_service({"name": "Bazarr", "url": "http://bazarr.example"})
+    iid = db.create_integration({"name": "Bazarr", "kind": "arr", "base_url": _closed_port_url(),
+                                  "api_key": "k", "enabled": 1, "service_id": sid,
+                                  "auto_incident": 1})
+    health_module._refresh_integration_cache()
+    health_module._refresh_integration_cache()
+    incident = db.get_open_auto_incident_for_service(sid)
+    assert incident is not None
+
+    _maintenance_window_around_now(sid)
+    db.process_maintenance_windows()
+    server, url = _slow_arr_server(0)
+    try:
+        conn = db.get_db()
+        conn.execute("UPDATE integrations SET base_url=? WHERE id=?", (url, iid))
+        conn.commit()
+        conn.close()
+        health_module._refresh_integration_cache()
+    finally:
+        server.shutdown()
+    assert db.get_incident(incident["id"])["status"] == "resolved"
+
+
 def test_merge_api_health_off_passes_through_unchanged():
     assert health_module._merge_api_health("operational", "off", False) == "operational"
     assert health_module._merge_api_health("operational", "degrade", None) == "operational"
