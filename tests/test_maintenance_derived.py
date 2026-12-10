@@ -255,8 +255,9 @@ def test_deleting_a_window_in_progress_ends_the_maintenance_at_once(isolated_db)
 # ---------------------------------------------------------------------------
 # The one-time cleanup on upgrade (db._migrate_maintenance_off_services)
 # ---------------------------------------------------------------------------
-# Each test writes what 2.1.0's process_maintenance_windows() left behind, then runs
-# init_db() again with the marker removed - what the first start of 2.1.1 does.
+# Each test writes what 2.1.0's process_maintenance_windows() left behind (the
+# snapshots only 2.1.0 writes, and the service row it overwrote), then runs init_db()
+# again - what the first start of 2.1.1 does.
 
 def _old_window(sid, starts, ends, pre, ended):
     """A window as 2.1.0 stored it once applied: its own pre-window snapshot."""
@@ -288,11 +289,16 @@ def _stored(sid):
 
 
 def _upgrade():
-    conn = db.get_db()
-    conn.execute("DELETE FROM settings WHERE key=?", (db.MAINTENANCE_MIGRATED_SETTING,))
-    conn.commit()
-    conn.close()
     db.init_db()
+
+
+def _snapshots_left():
+    conn = db.get_db()
+    count = conn.execute("SELECT COUNT(*) FROM maintenance_window_services WHERE pre_status IS NOT NULL"
+                         ).fetchone()[0] + conn.execute(
+        "SELECT COUNT(*) FROM maintenance_windows WHERE pre_status IS NOT NULL").fetchone()[0]
+    conn.close()
+    return count
 
 
 PAST, LATER, FUTURE = "2000-01-01T00:00", "2000-01-01T06:00", "2099-01-01T00:00"
@@ -360,18 +366,40 @@ def test_upgrade_leaves_services_no_window_touched(isolated_db):
     assert _stored(other) == ("down", 1)
 
 
-def test_the_cleanup_runs_once(isolated_db):
+def test_the_snapshots_are_used_once(isolated_db):
     """From 2.1.1 on a window never writes to a service, so a ('maintenance', 1) row
-    later is the admin's own choice - a restart must not undo it."""
+    later is the admin's own choice - a restart must not undo it. The cleanup clears
+    the snapshots it used, so there is nothing left for the next start to act on."""
     sid = _down_service()
     _old_window(sid, PAST, FUTURE, ("operational", 0), ended=False)
     _set_stored(sid, "maintenance", 1)
     _upgrade()
     assert _stored(sid) == ("operational", 0)
-    _set_stored(sid, "maintenance", 1)
+    assert _snapshots_left() == 0
+    _set_stored(sid, "maintenance", 1)  # the admin forces it by hand afterwards
     db.init_db()
     assert _stored(sid) == ("maintenance", 1)
 
 
-def test_a_new_install_is_marked_as_already_clean(isolated_db):
-    assert db.get_setting(db.MAINTENANCE_MIGRATED_SETTING) == "1"
+def test_a_rollback_to_2_1_0_and_back_is_cleaned_again(isolated_db):
+    """The updater's rollback restores the code, never the database. Updated, rolled
+    back to 2.1.0, a window started there (writing a snapshot and ('maintenance', 1)
+    into the service again), updated again: the service must not stay forced with its
+    checks off. 2.1.1-rc.2 cleaned up once behind a marker and missed exactly this."""
+    sid = _down_service()
+    _old_window(sid, PAST, LATER, ("operational", 0), ended=True)
+    _upgrade()                                        # first update: nothing stuck
+    assert _snapshots_left() == 0
+    _old_window(sid, PAST, FUTURE, ("degraded", 0), ended=False)   # under 2.1.0 again
+    _set_stored(sid, "maintenance", 1)
+    _upgrade()                                        # updated once more
+    assert _stored(sid) == ("degraded", 0)
+    assert db.get_service(sid)["status"] == "maintenance"  # the window still covers it
+    assert _snapshots_left() == 0
+
+
+def test_a_start_with_no_snapshots_touches_nothing(isolated_db):
+    sid = _down_service()
+    _set_stored(sid, "maintenance", 1)
+    db.init_db()
+    assert _stored(sid) == ("maintenance", 1)

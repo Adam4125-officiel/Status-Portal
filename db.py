@@ -278,9 +278,6 @@ _STATUS_DAILY_FROM_HISTORY_SQL = """
 """
 
 
-MAINTENANCE_MIGRATED_SETTING = "maintenance_derived_migrated"
-
-
 def _pre_window_state(window):
     return (window["pre_status"] or "operational", window["pre_manual_override"] or 0)
 
@@ -304,37 +301,41 @@ def _snapshot_before_overlap(window, windows):
 
 
 def _migrate_maintenance_off_services(conn):
-    """Once, on the first start of 2.1.1 or later: gives back the services a
-    maintenance window had written 'maintenance' + manual_override=1 into. That is
-    derived from the windows now (see list_services()), so a row still holding it
-    would stay in maintenance with its checks switched off.
+    """Gives back the services a maintenance window had written 'maintenance' +
+    manual_override=1 into, up to 2.1.0. That is derived from the windows now (see
+    list_services()), so a row still holding it would stay in maintenance with its
+    checks switched off.
+
+    Keyed on the snapshots themselves, not on a "done once" marker: only 2.1.0 and
+    earlier write pre_status/pre_manual_override, and this clears them once it has
+    used them. So it runs on every start and normally finds nothing, but it also
+    catches an install rolled back to 2.1.0 and updated again - the updater's
+    rollback restores the code, never the database, and a window that started under
+    2.1.0 in between wrote into the service again. (2.1.1-rc.2 used a marker and
+    would have missed that.) An old backup restored later is caught the same way.
 
     Only rows holding exactly ('maintenance', 1) are touched, and only when a window
-    put them there:
-      - a window still in progress covers the service: its state goes back to what
-        the last-started of those windows snapshotted (the service keeps reading
-        'maintenance' until the window ends, from the window itself);
-      - or no window is in progress but the last one to end put ('maintenance', 1)
-        back: the overlapping-windows bug, which left services stuck for good.
+    with a snapshot put them there:
+      - such a window still in progress covers the service: its state goes back to
+        what the last-started of those windows snapshotted (the service keeps
+        reading 'maintenance' until the window ends, from the window itself);
+      - or none is in progress but the last one to end put ('maintenance', 1) back:
+        the overlapping-windows bug, which left services stuck for good.
     Either way the snapshot is followed back through overlapping windows to the real
     state (_snapshot_before_overlap). A 'maintenance' the admin set by hand with
-    "Force" - before a window, or after one ended cleanly - is left alone.
-
-    Runs once (a marker in the same transaction, like _backfill_status_daily()): from
-    then on a window never writes to a service, so a ('maintenance', 1) row can only
-    be the admin's own choice. Also covers an old backup restored later - the marker
-    is in the database, so a restored file without it gets cleaned on the restart."""
-    if conn.execute("SELECT 1 FROM settings WHERE key=?",
-                    (MAINTENANCE_MIGRATED_SETTING,)).fetchone():
-        return
+    "Force" - before a window, or after one ended cleanly - is left alone."""
     windows_by_service = {}
     for row in conn.execute("""
         SELECT w.id, w.starts_at, w.ends_at, w.ended, mws.service_id,
                mws.pre_status, mws.pre_manual_override
         FROM maintenance_window_services mws JOIN maintenance_windows w ON w.id = mws.window_id
-        WHERE w.applied = 1
+        WHERE w.applied = 1 AND mws.pre_status IS NOT NULL
     """).fetchall():
         windows_by_service.setdefault(row["service_id"], []).append(dict(row))
+    has_legacy = conn.execute(
+        "SELECT 1 FROM maintenance_windows WHERE pre_status IS NOT NULL LIMIT 1").fetchone()
+    if not windows_by_service and not has_legacy:
+        return
     with conn:
         stuck = conn.execute(
             "SELECT id FROM services WHERE status='maintenance' AND manual_override=1").fetchall()
@@ -353,8 +354,12 @@ def _migrate_maintenance_off_services(conn):
             if (status, manual_override) != ("maintenance", 1):
                 conn.execute("UPDATE services SET status=?, manual_override=? WHERE id=?",
                              (status, manual_override, service_id))
-        conn.execute("INSERT INTO settings (key, value) VALUES (?, '1') "
-                     "ON CONFLICT(key) DO NOTHING", (MAINTENANCE_MIGRATED_SETTING,))
+        # Used up: from here on a ('maintenance', 1) row with no snapshot behind it is
+        # the admin's own choice, and the next start must leave it alone.
+        conn.execute("UPDATE maintenance_window_services SET pre_status=NULL, "
+                     "pre_manual_override=NULL WHERE pre_status IS NOT NULL")
+        conn.execute("UPDATE maintenance_windows SET pre_status=NULL, "
+                     "pre_manual_override=NULL WHERE pre_status IS NOT NULL")
 
 
 def _backfill_status_daily(conn, is_new_install=False):
@@ -2261,8 +2266,8 @@ def process_maintenance_windows():
     from them (list_services()), never written into the service itself, which is why
     two overlapping windows just work: the service stays covered while either is in
     progress. The pre_status/pre_manual_override columns are what this used to
-    snapshot and restore before 2.1.1; they are no longer written or read, except
-    once by _migrate_maintenance_off_services() on the first start after the upgrade."""
+    snapshot and restore before 2.1.1; they are no longer written, and only
+    _migrate_maintenance_off_services() reads (then clears) what 2.1.0 left in them."""
     now = now_iso()
     events = []
     conn = get_db()
