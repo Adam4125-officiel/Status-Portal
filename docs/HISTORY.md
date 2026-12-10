@@ -2844,3 +2844,13 @@ up once; a service is in maintenance while *any* window covers it.
   "Maintenance ended: Sonarr" (W2), then on the next cycle "Sonarr is down" with
   exactly one incident, "Sonarr is unreachable". No ERROR in the server log.
 - Not verified: a real Bazarr, the Windows install, the updater path to rc.2.
+
+**2.1.1-rc.3: the cleanup survives a rollback.** rc.2's cleanup ran once, behind a
+marker setting. The updater's rollback restores code, never `instance/`, so updating,
+rolling back to 2.1.0, letting a window *start* there and updating again left the
+service at `('maintenance', 1)` with its checks off: 2.1.0 had written into it again,
+and the marker skipped the cleanup. Caught in review before anyone hit it. The cleanup
+now keys on the snapshots (only 2.1.0 writes `pre_status`): it runs every start, acts
+on windows that still carry one, then clears them. Verified with the real 2.1.0 code
+on one database, 2.1.0 window → branch → 2.1.0 window → branch: the stored status came
+back both times and no snapshot was left. Full suite: 1922.

@@ -125,9 +125,12 @@
     doesn't degrade its dependents, as before.
   - Checks keep running during a window, with no retries. The service row gets the
     real result; the history row says `'maintenance'`, which uptime leaves out.
-  - The `pre_status`/`pre_manual_override` columns are dead: written up to 2.1.0, read
-    once by `db._migrate_maintenance_off_services()` on the first start of 2.1.1 to
-    give back what the old mechanism had overwritten. Don't revive them.
+  - The `pre_status`/`pre_manual_override` columns are dead: only 2.1.0 and earlier
+    write them. `db._migrate_maintenance_off_services()` runs on every start, gives
+    back what a window with a snapshot overwrote, then clears the snapshots. Keyed on
+    the snapshots, not a "done once" marker, because the updater's rollback restores
+    code but never the database: a window started under 2.1.0 after a rollback writes
+    into the service again. Don't revive the columns, and don't put a marker back.
 
   (`docs/HISTORY.md` → "Maintenance that still opened an incident".)
 - **Nothing opens an auto-incident or sends a down alert while a window covers the
