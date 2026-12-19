@@ -2866,3 +2866,29 @@ with overlapping windows it goes out when the first one ends while the service i
 covered by the other. The PR was merged locally with `git merge --no-ff` and pushed,
 because the REST merge refuses a draft and the ready-for-review endpoint returned 404
 from this session.
+
+## 2.2.0 maintenance release (2026-12-19)
+
+Machine-targeted windows, editing and extending a running window, progress updates,
+one-click "Maintenance now", recurring schedules, and the "May be disrupted" note on
+dependents (portal, `/api/status`, device API `impact=1` / `detail=full`).
+
+- **Built by sub-agents, reviewed and merged by the orchestrating session**, one commit
+  per item. The first `impact=1` design put `"imp":1` on each listed service; with 40
+  services all impacted, Status-ESP's compact answer measured 9,233 bytes against its
+  9,216-byte `MAX_BODY`. It became one section-level index list (`"imp":[...]`, worst case
+  9,031). Rule kept in `docs/claude/device-api.md`: measure the adversarial worst case of
+  every new compact field before the firmware codes against it.
+- **Verified here (Linux, 2026-12-19):** full suite (2113) and conventions; the real
+  `serve_waitress` on a throwaway database with Chromium (Playwright): public page (machine
+  label, *Extended* badge and original end, progress update, the *May be disrupted* pill in
+  its own colour), `/kiosk` (same pill), the admin list (+30m extend), the new/edit forms
+  (*Include its VMs* only for the host, *(via machine)* tags, +1h duration button) and the
+  recurring form rendered. No JS error on any of them.
+- **Not verified:** real Hyper-V VM detection (mock only); the recurring task firing on its
+  own schedule over days and across a DST change; Skip/Edit/Delete of a schedule clicked in
+  a browser; the dark theme of the new pill by eye.
+- **Owner's verification (2026-12-19):** 2.2.0-rc.1 on the real install, Status-ESP
+  1.3.0-rc.1 on the SmallTV and Jelly Portal 0.2.0-rc.1 on the real Jellyfin all tested
+  end to end by the owner and declared stable the same day; promoted to 2.2.0 / 1.3.0 /
+  0.2.0.

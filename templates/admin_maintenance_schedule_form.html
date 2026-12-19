@@ -1,0 +1,74 @@
+{% extends "admin_base.html" %}
+{% from "_md_tools.html" import md_tools %}
+{% from "_maintenance_fields.html" import service_checklist, machine_select %}
+{% block title %}{{ 'Edit' if schedule else 'New' }} recurring maintenance — Admin{% endblock %}
+{% block admin_content %}
+<div class="admin-header">
+  <h1>{{ 'Edit recurring maintenance' if schedule else 'New recurring maintenance' }}</h1>
+</div>
+
+<form method="POST" class="form-panel">
+  <div class="field">
+    <label for="title">Title</label>
+    <input type="text" id="title" name="title" required placeholder="e.g. Weekly reboot" value="{{ schedule.title if schedule else '' }}">
+  </div>
+  <div class="field">
+    <label for="description">Description (optional)</label>
+    <textarea id="description" name="description" placeholder="What's happening and why">{{ schedule.description if schedule else '' }}</textarea>
+    {{ md_tools('description', 'maintenance', ('page',)) }}
+  </div>
+  <div class="field">
+    <label id="weekday_label">Days</label>
+    {% set picked = schedule.weekday_list if schedule else [] %}
+    <div class="checkbox-list" role="group" aria-labelledby="weekday_label">
+      {% for name in weekday_names %}
+      <label class="field-check">
+        <input type="checkbox" name="weekday" value="{{ loop.index0 }}" {{ 'checked' if loop.index0 in picked }}>
+        {{ name }}
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="field">
+    <label for="start_time">Starts at (UTC)</label>
+    <input type="time" id="start_time" name="start_time" required value="{{ schedule.start_time if schedule else '02:00' }}">
+    <div class="field-hint">
+      A time of day in <strong>UTC</strong>, not your local time. It does not follow daylight saving: when
+      your clocks change, the window lands an hour earlier or later on your own clock until you edit it.
+    </div>
+  </div>
+  <div class="field">
+    <label for="duration_minutes">Duration (minutes)</label>
+    <input type="number" id="duration_minutes" name="duration_minutes" min="1" max="10080" required
+           value="{{ schedule.duration_minutes if schedule else 60 }}">
+  </div>
+  <div class="field">
+    <label id="service_id_label">Service(s)</label>
+    {{ service_checklist(service_groups, schedule.explicit_service_ids if schedule else [], false) }}
+    <div class="field-hint">Check as many as apply — plus whatever runs on the target machine below.</div>
+  </div>
+  <div class="field">
+    <label for="target">Target machine (optional)</label>
+    {{ machine_select(machines, schedule.target if schedule else None, schedule.include_vms if schedule else true, false) }}
+    <div class="field-hint">
+      Every service whose "Runs on" is this machine is covered while each occurrence is in progress,
+      including services mapped to it later.
+    </div>
+  </div>
+  <div class="field">
+    <label class="field-check">
+      <input type="checkbox" name="enabled" value="1" {{ 'checked' if not schedule or schedule.enabled }}>
+      On
+    </label>
+    <div class="field-hint">
+      Saving makes the windows for the next 7 days at once and replaces any this schedule made that have not
+      started yet. A window already in progress, and ones that have ended, are never touched.
+    </div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn">Save</button>
+    <a href="{{ url_for('admin_maintenance') }}" class="btn secondary">Cancel</a>
+  </div>
+</form>
+<script src="{{ asset_url('js/admin_maintenance_form.js') }}"></script>
+{% endblock %}

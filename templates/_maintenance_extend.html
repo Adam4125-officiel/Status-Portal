@@ -1,0 +1,20 @@
+{% set has_post_form = true %}{# only ever imported by admin pages, which carry the token #}
+{# "Extend" controls for a maintenance window in progress: two presets, and a custom
+   number of minutes. Two small forms side by side (never nested in another form -
+   the edit page puts this after its own form). `back` is where to land afterwards. #}
+{% macro extend_controls(w, back) %}
+<div class="extend-controls" role="group" aria-label="Extend this maintenance window">
+  <span class="extend-controls__label">Extend:</span>
+  <form method="POST" action="{{ url_for('admin_maintenance_extend', mid=w.id) }}">
+    <input type="hidden" name="next" value="{{ back }}">
+    <button type="submit" name="minutes" value="30" class="btn secondary">+30m</button>
+    <button type="submit" name="minutes" value="60" class="btn secondary">+1h</button>
+  </form>
+  <form method="POST" action="{{ url_for('admin_maintenance_extend', mid=w.id) }}">
+    <input type="hidden" name="next" value="{{ back }}">
+    <input type="number" name="custom_minutes" min="1" max="10080" placeholder="min" required
+           aria-label="Minutes to extend by">
+    <button type="submit" class="btn secondary">+</button>
+  </form>
+</div>
+{% endmacro %}

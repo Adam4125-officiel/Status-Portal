@@ -224,6 +224,30 @@ def _service_list_phrase(names):
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def maintenance_where(window):
+    """Where a maintenance window is happening, as the notifications word it:
+    "VM: Media (Sonarr, Radarr)" for a window on a machine, "Sonarr, Radarr" without
+    one. `window` is a db window dict (services / target_label attached)."""
+    names = ", ".join(s["name"] for s in window.get("services", []))
+    label = window.get("target_label")
+    if label:
+        return f"{label} ({names})" if names else label
+    return names
+
+
+def notify_maintenance_progress(window, headline, body):
+    """One notification (admin channels + opted-in visitors) about a window that is
+    already running: a progress note or an extension. `headline` is "Maintenance
+    update" / "Maintenance extended"; a window on a machine reads "... on VM: Media
+    (...)", exactly as in the started/ended wording. Called from request handlers:
+    notify_async() backgrounds the send and the visitors' copy only queues."""
+    where = maintenance_where(window)
+    subject = f"{headline} on {where}" if window.get("target_label") else f"{headline}: {where}"
+    message = f"{window['title']}: {body}"
+    notifications.notify_async(subject, message, kind="maintenance")
+    user_notify.notify_service_subscribers("maintenance", subject, message)
+
+
 def _process_maintenance_and_notify():
     """Also called directly from routes/admin_content.py's admin_maintenance_new()/admin_maintenance_edit()
     (a request handler), not just from the health-check loop below - db.process_
@@ -243,7 +267,10 @@ def _process_maintenance_and_notify():
         group = groups.setdefault(key, {"window": event["window"],
                                          "started": event["event"] == "maintenance_started",
                                          "names": []})
-        group["names"].append(event["service"]["name"])
+        # None: a machine window that covers nothing at that moment (see
+        # db.process_maintenance_windows()) - it still happened, it just has no name.
+        if event["service"] is not None:
+            group["names"].append(event["service"]["name"])
 
     for group in groups.values():
         window_title = group["window"]["title"]
@@ -253,6 +280,18 @@ def _process_maintenance_and_notify():
         listed = ", ".join(names)
         phrase = _service_list_phrase(names)
         verb = "is" if len(names) == 1 else "are"
+        target_label = db.maintenance_target_label(group["window"].get("target"),
+                                                   group["window"].get("include_vms", 1))
+        if target_label:
+            # A window on a machine says which one first, the services after it:
+            # "Maintenance started on VM: Media (Sonarr, Radarr)".
+            where = f"{target_label} ({listed})" if listed else target_label
+            subject = f"{title} on {where}"
+            notifications.notify_async(subject, f"{where}: {window_title}", kind="maintenance")
+            user_notify.notify_service_subscribers(
+                "maintenance", subject,
+                f"Maintenance on {where} has {'started' if started else 'finished'} ({window_title}).")
+            continue
         notifications.notify_async(f"{title}: {listed}", f"{listed}: {window_title}", kind="maintenance")
         # And the visitors who asked to hear about service events. Queued from this
         # background thread exactly as it would be from a request handler - the queue

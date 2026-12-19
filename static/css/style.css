@@ -81,6 +81,10 @@
   --crit-dim: #4a1c28;
   --maint: #a08bff;
   --maint-dim: #372c66;
+  /* "May be disrupted by maintenance on something this depends on": not maintenance
+     (purple), not a warning (amber), so it is its own colour. */
+  --impacted: #4fc3e8;
+  --impacted-dim: #173f52;
 
   /* Typography */
   --font-display: "Space Grotesk", "Inter", sans-serif;
@@ -111,6 +115,8 @@
   --crit-dim: #fbdee4;
   --maint: #6947cf;
   --maint-dim: #ece6fc;
+  --impacted: #0a769c;
+  --impacted-dim: #d9eef6;
 }
 
 .theme-toggle {
@@ -537,6 +543,16 @@ body.no-visitor-controls .topbar { padding-right: 46px; }
 .service-card__status.warn { color: var(--warn); }
 .service-card__status.crit { color: var(--crit); }
 .service-card__status.maint { color: var(--maint); }
+.service-card__impact {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--impacted);
+  background: var(--impacted-dim);
+}
 .service-card__ignored {
   margin-left: auto;
   font-size: 9.5px;
@@ -676,6 +692,7 @@ body.no-visitor-controls .topbar { padding-right: 46px; }
   flex-wrap: wrap;
 }
 .incident__title { font-weight: 600; font-size: 14px; }
+.incident__badges { display: inline-flex; gap: 6px; align-items: center; }
 .incident__services { font-weight: 500; color: var(--text-faint); font-size: 12.5px; }
 .incident__desc {
   font-size: 13px;
@@ -1198,6 +1215,26 @@ footer.foot {
 }
 .checkbox-list .field-check { padding: 4px 0; }
 .checkbox-list .field-check:has(input:disabled) { opacity: 0.55; }
+/* The machine headings in the maintenance form's service list, and the tag the script
+   adds to services the chosen target machine covers anyway. */
+.checkbox-list__heading { font-size: 12px; font-weight: 600; color: var(--text-faint); margin: 8px 0 2px; }
+.checkbox-list__heading:first-child { margin-top: 0; }
+.via-machine { font-size: 11px; color: var(--maint); margin-left: 6px; }
+/* "Include its VMs" on the maintenance form is hidden unless the host is the target;
+   .field-check sets display, which would otherwise win over the hidden attribute. */
+.field-check[hidden] { display: none; }
+
+/* "+30m / +1h / ..." under "Ends at" on the maintenance form: ends_at = starts_at + that. */
+.duration-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.duration-buttons__label { font-size: 12px; color: var(--text-faint); }
+.duration-buttons .btn { padding: 4px 9px; font-size: 12px; }
+
+/* "Extend" buttons for a maintenance window in progress (templates/_maintenance_extend.html). */
+.extend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.extend-controls form { display: inline-flex; gap: 4px; align-items: center; }
+.extend-controls__label { font-size: 12px; color: var(--text-faint); }
+.extend-controls .btn { padding: 4px 9px; font-size: 12px; }
+.extend-controls input[type="number"] { width: 64px; padding: 4px 6px; font-size: 12px; }
 
 /* Collapsible "Advanced settings" block inside a .form-panel (e.g. the combined
    new-service+status-check wizard) - fields most people leave at their
@@ -1918,6 +1955,15 @@ body.kiosk {
   align-items: center;
   font-size: clamp(13px, 1.7vh, 22px);
   color: var(--text-dim);
+}
+.kiosk-tile__impact {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8em;
+  color: var(--impacted);
+  background: var(--impacted-dim);
 }
 .kiosk-tile__meta {
   font-family: var(--font-mono);

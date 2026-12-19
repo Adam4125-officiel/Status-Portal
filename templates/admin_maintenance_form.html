@@ -1,5 +1,7 @@
 {% extends "admin_base.html" %}
 {% from "_md_tools.html" import md_tools %}
+{% from "_maintenance_extend.html" import extend_controls %}
+{% from "_maintenance_fields.html" import service_checklist, machine_select %}
 {% block title %}{{ 'Edit' if window else 'Schedule' }} maintenance — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -9,20 +11,24 @@
 <form method="POST" class="form-panel">
   <div class="field">
     <label id="service_id_label">Service(s)</label>
-    {% set selected_ids = window.services|map(attribute='id')|list if window else [] %}
-    <div class="checkbox-list" role="group" aria-labelledby="service_id_label">
-      {% for s in services %}
-      <label class="field-check">
-        <input type="checkbox" name="service_id" value="{{ s.id }}"
-               {{ 'checked' if s.id in selected_ids }}
-               {{ 'disabled' if window and window.applied }}>
-        {{ s.name }}
-      </label>
-      {% endfor %}
-    </div>
+    {# Only the services the admin ticked; the ones covered through the machine are not boxes. #}
+    {% set selected_ids = window.explicit_service_ids if window else [] %}
+    {% set locked = window and window.ended %}
+    {{ service_checklist(service_groups, selected_ids, locked) }}
     <div class="field-hint">
-      Check as many as apply — the window applies to every service you select.
-      {% if window and window.applied %}This window is already active, so its services can't be changed here anymore (only the title/description/times below).{% endif %}
+      Check as many as apply — the window applies to every service you select, plus whatever runs on the target machine below.
+      {% if locked %}This window has ended, so its services and machine can't be changed here anymore (only the title/description/times below).{% elif window and window.applied %}This window is in progress: changing its services or machine takes effect at once, and sends no notification. Post a progress update below to tell people.{% endif %}
+    </div>
+  </div>
+  <div class="field">
+    <label for="target">Target machine (optional)</label>
+    {{ machine_select(machines, window.target if window else None, window.include_vms if window else true, locked) }}
+    <div class="field-hint">
+      Every service whose "Runs on" is this machine is covered while the window is in progress, including services mapped to it later. Services with no "Runs on" are never covered this way.
+      {% if window and window.target %}
+      {% set via_machine = window.services|rejectattr('id', 'in', window.explicit_service_ids)|map(attribute='name')|list %}
+      {% if via_machine %}Covered through the machine right now: {{ via_machine|join(', ') }}.{% endif %}
+      {% endif %}
     </div>
   </div>
   <div class="field">
@@ -48,6 +54,13 @@
       <input type="datetime-local" id="ends_at" name="ends_at" required style="flex: 1;" value="{{ window.ends_at[:16] if window else '' }}">
       <button type="button" id="ends_at_now" class="btn secondary" style="padding: 9px 12px;">Now</button>
     </div>
+    <div class="duration-buttons" role="group" aria-label="Set the end from the start">
+      <span class="duration-buttons__label">Duration:</span>
+      <button type="button" class="btn secondary" data-duration-minutes="30">+30m</button>
+      <button type="button" class="btn secondary" data-duration-minutes="60">+1h</button>
+      <button type="button" class="btn secondary" data-duration-minutes="120">+2h</button>
+      <button type="button" class="btn secondary" data-duration-minutes="240">+4h</button>
+    </div>
     <div class="field-hint">{{ 'Adjust as needed — ' if window else 'Both fields start pre-filled with the current UTC time — edit as needed. ' }}The server compares against UTC, not your browser's local time.</div>
   </div>
   <div class="form-actions">
@@ -55,5 +68,55 @@
     <a href="{{ url_for('admin_maintenance') }}" class="btn secondary">Cancel</a>
   </div>
 </form>
+
+{% if window and window.applied and not window.ended %}
+<div class="admin-header" style="margin-top: 36px;">
+  <h1 style="font-size: 16px;">Extend</h1>
+</div>
+<p class="field-hint">Moves the end later and tells people the new time{% if window.extended %} (it was first due {{ window.original_ends_at[:16].replace('T', ' ') }} UTC){% endif %}.</p>
+{{ extend_controls(window, url_for('admin_maintenance_edit', mid=window.id)) }}
+{% endif %}
+
+{% if window %}
+<div class="admin-header" style="margin-top: 36px;">
+  <h1 style="font-size: 16px;">Progress updates</h1>
+</div>
+{% if not window.ended %}
+{# A separate form from the one above: forms never nest. #}
+<form method="POST" action="{{ url_for('admin_maintenance_add_update', mid=window.id) }}" class="form-panel" style="margin-bottom: 16px;">
+  <div class="field">
+    <label for="update_message">Post an update</label>
+    <textarea id="update_message" name="message" placeholder="What's the latest on this?" required></textarea>
+    {{ md_tools('update_message', 'maintenance', ('page',)) }}
+  </div>
+  <div class="field">
+    <label class="field-check">
+      <input type="checkbox" name="notify" value="1" checked>
+      Also notify (admin channels and visitors who follow maintenance)
+    </label>
+    <div class="field-hint">Shown under the window on the public page either way.</div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn">Post update</button>
+  </div>
+</form>
+{% endif %}
+{% if window.updates %}
+<div class="form-panel">
+  {% for u in window.updates %}
+  <div class="incident">
+    <div class="incident__body">
+      <div class="incident__head">
+        <span class="incident__time">{{ u.created_at[:16].replace('T', ' ') }} UTC</span>
+      </div>
+      <div class="incident__desc">{{ u.message|richtext }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">No updates posted yet.</div>
+{% endif %}
+{% endif %}
 <script src="{{ asset_url('js/admin_maintenance_form.js') }}"></script>
 {% endblock %}

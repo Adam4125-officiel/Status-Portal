@@ -132,6 +132,69 @@
     code but never the database: a window started under 2.1.0 after a rollback writes
     into the service again. Don't revive the columns, and don't put a marker back.
 
+  - **What a window covers is resolved at read time: named services ∪ its machine.**
+    `maintenance_windows.target` is NULL (no machine), `'host'` or `'vm:<name>'` (the
+    `services.run_target` vocabulary); `include_vms` only matters for `'host'`. The one
+    definition is `db._WINDOW_COVERAGE_SQL` (via `_machine_match_sql()`), used by
+    `_ACTIVE_MAINTENANCE_SQL`, `_window_coverage()` (so `window["services"]`/
+    `service_names` everywhere are the resolved set) and `_legacy_service_id()`. Never
+    write a second copy of that logic, and never snapshot the resolved services into the
+    join table: a service mapped onto the VM later must be covered. A service with
+    `run_target = ''` is never covered by a machine, and an empty target is stored as
+    NULL, never `''`. `explicit_service_ids` is only the join-table rows (the form needs
+    them to tell a ticked box from a machine-covered service).
+  - `maintenance_windows.service_id` stays `NOT NULL` with its foreign key (an updater
+    rollback runs old code on the new database; don't rebuild the table). It always
+    holds a real service: the first named one, else the first the machine resolves to,
+    so saving a window that would cover nothing raises `ValueError` (the routes flash
+    it). `delete_service()` repoints it for machine windows so deleting that one service
+    doesn't cascade the whole window away. The `init_db()` multi-service backfill skips
+    windows with a target, or every start would turn the placeholder into a named
+    service.
+  - **A window is editable until it has ended** (services, machine, times). The edit
+    route passes `service_ids`/`target` unless `ended`; only an ended window is locked
+    (disabled fields submit nothing, so `None` = leave alone). An edit sends no
+    notification: coverage is read-time, there are no mid-window events. Telling people
+    is a *progress update* (`maintenance_updates`, `POST /admin/maintenance/<id>/updates`,
+    attached as `window["updates"]` newest first by the same grouped call that attaches
+    the services - never a query per window), notified through
+    `health.notify_maintenance_progress()` with the started/ended wording. Anything
+    else that announces something about a running window uses that one function.
+  - **Extending** (`db.extend_maintenance_window()`, `POST /admin/maintenance/<id>/extend`,
+    also an edit that moves `ends_at` later) is only for a window in progress.
+    `original_ends_at` is written once, the first time, and never again; `extended` is
+    derived (`original_ends_at` set and `ends_at` later), never stored. The new
+    `ends_at` keeps the old one's string format (the form's `YYYY-MM-DDTHH:MM`, or full
+    ISO) because every comparison with "now" is a string comparison. One notification
+    per extension, through `notify_maintenance_progress()`; the edit form sends none.
+  - **"Maintenance now"** (`POST /admin/maintenance/quick`: `target` or `service_id`,
+    `minutes`, a local `next`) is the new-window route with a canned form: it goes
+    through `db.create_maintenance_window()` and `_process_maintenance_and_notify()`, so
+    "Nothing runs on ..." arrives as a flash and nothing is special-cased. The VM button
+    on `/admin/resources` is hidden for a VM nothing is mapped to. The service checklist
+    and machine select are the macros in `templates/_maintenance_fields.html`; the
+    grouping is `_maintenance_service_groups()` (no query), and the "(via machine)" tags
+    in `admin_maintenance_form.js` mirror `_machine_match_sql()` - change one, change both.
+  - **"Impacted by maintenance" is display only** (`db._impacted_by_maintenance()`, keys
+    `impacted_by_maintenance` / `impacted_by` on every `list_services()`/`get_service()`
+    row): not in maintenance itself, and something it depends on - transitively, a BFS
+    with a visited set so a cycle ends - is. It must never change `status`,
+    `checked_status`, the overall status, an incident or anything in `health.py` (a test
+    greps `health.py` for the key). The names follow `show_dependencies_public`:
+    `app._enrich_services()` empties `impacted_by` for a service that doesn't publish its
+    dependencies, the device API does the same per item. Its own colour (`--impacted`,
+    both themes), never the maintenance purple. Device API fields are in
+    `docs/claude/device-api.md`.
+  - **Recurring windows are made ahead of time, not interpreted at read time**
+    (`recurring_maintenance.py`, `docs/claude/scheduler.md`): a schedule row is a template,
+    its occurrences are ordinary windows with `schedule_id`, unique on `(schedule_id,
+    starts_at)`. Anything that reads windows needs no change for them; keep it that way, a
+    "schedule-aware" read path would be a second definition of what a window is.
+  - A window with a target is never auto-ended for covering nothing at its start;
+    `process_maintenance_windows()` emits one event with `"service": None` for it
+    (start or end), and `health._process_maintenance_and_notify()` handles that. Events
+    are computed from the coverage at that moment, no events in the middle.
+
   (`docs/HISTORY.md` → "Maintenance that still opened an incident".)
 - **Nothing opens an auto-incident or sends a down alert while a window covers the
   service, from any source.** `health._holds_back_incidents(service)` is the one

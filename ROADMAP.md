@@ -485,6 +485,10 @@ this" rules are in `CLAUDE.md`; how its bugs actually presented is in
   service - overlapping windows work, no incident or down alert from any source during
   one, the admin sees the real status, and services the old mechanism left stuck are
   given back on start (also after a rollback to 2.1.0).
+- 2.2.0: maintenance aimed at a machine (host or VM, resolved at read time), edits,
+  extensions and progress updates on a running window, "Maintenance now", weekly
+  recurring schedules, and a display-only "May be disrupted" note on dependents (also in
+  the device API: `impact=1`, `detail=full`; Status-ESP 1.3.0, Jelly Portal 0.2.0).
 
 ## Overall take
 

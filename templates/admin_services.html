@@ -29,6 +29,13 @@
         <td class="actions">
           <a href="{{ url_for('badge_service', service_id=s.id) }}" target="_blank" title="Embeddable SVG status badge">Badge</a>
           <a href="{{ url_for('admin_service_edit', service_id=s.id) }}">Edit</a>
+          <form action="{{ url_for('admin_maintenance_quick') }}" method="POST" style="display:inline"
+                data-confirm="Put {{ s.name }} in maintenance for 60 minutes, starting now? Visitors are told, and you can extend or end it from Maintenance.">
+            <input type="hidden" name="service_id" value="{{ s.id }}">
+            <input type="hidden" name="minutes" value="60">
+            <input type="hidden" name="next" value="{{ url_for('admin_services') }}">
+            <button type="submit" class="btn secondary" style="padding:4px 10px;">Maintenance now</button>
+          </form>
           <form action="{{ url_for('admin_service_delete', service_id=s.id) }}" method="POST" style="display:inline"
                 data-confirm="Delete {{ s.name }}? Its maintenance windows are deleted with it.">
             <button type="submit" class="btn danger" style="padding:4px 10px;">Delete</button>

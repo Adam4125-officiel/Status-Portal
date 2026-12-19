@@ -40,6 +40,7 @@ import logging_setup
 import markdown_render
 import media_search
 import monitoring
+import recurring_maintenance
 import scheduler
 import seerr_alerts
 import throttle
@@ -1231,6 +1232,12 @@ def _enrich_services(services):
         s["dependency_names"] = [
             service_names.get(dep_id, "?") for dep_id in deps_by_service[s["id"]]
         ] if s["show_dependencies_public"] else []
+        # db.list_services() says which in-maintenance services this one depends on
+        # (display only, see db._impacted_by_maintenance). Their names are infrastructure
+        # detail, so they follow the same opt-in as "Depends on": without it the card
+        # (and /api/status) still says "may be disrupted", just not by what.
+        if not s["show_dependencies_public"]:
+            s["impacted_by"] = []
     return services
 
 
