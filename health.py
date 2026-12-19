@@ -243,7 +243,10 @@ def _process_maintenance_and_notify():
         group = groups.setdefault(key, {"window": event["window"],
                                          "started": event["event"] == "maintenance_started",
                                          "names": []})
-        group["names"].append(event["service"]["name"])
+        # None: a machine window that covers nothing at that moment (see
+        # db.process_maintenance_windows()) - it still happened, it just has no name.
+        if event["service"] is not None:
+            group["names"].append(event["service"]["name"])
 
     for group in groups.values():
         window_title = group["window"]["title"]
@@ -253,6 +256,18 @@ def _process_maintenance_and_notify():
         listed = ", ".join(names)
         phrase = _service_list_phrase(names)
         verb = "is" if len(names) == 1 else "are"
+        target_label = db.maintenance_target_label(group["window"].get("target"),
+                                                   group["window"].get("include_vms", 1))
+        if target_label:
+            # A window on a machine says which one first, the services after it:
+            # "Maintenance started on VM: Media (Sonarr, Radarr)".
+            where = f"{target_label} ({listed})" if listed else target_label
+            subject = f"{title} on {where}"
+            notifications.notify_async(subject, f"{where}: {window_title}", kind="maintenance")
+            user_notify.notify_service_subscribers(
+                "maintenance", subject,
+                f"Maintenance on {where} has {'started' if started else 'finished'} ({window_title}).")
+            continue
         notifications.notify_async(f"{title}: {listed}", f"{listed}: {window_title}", kind="maintenance")
         # And the visitors who asked to hear about service events. Queued from this
         # background thread exactly as it would be from a request handler - the queue

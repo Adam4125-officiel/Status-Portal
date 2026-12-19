@@ -132,6 +132,30 @@
     code but never the database: a window started under 2.1.0 after a rollback writes
     into the service again. Don't revive the columns, and don't put a marker back.
 
+  - **What a window covers is resolved at read time: named services ∪ its machine.**
+    `maintenance_windows.target` is NULL (no machine), `'host'` or `'vm:<name>'` (the
+    `services.run_target` vocabulary); `include_vms` only matters for `'host'`. The one
+    definition is `db._WINDOW_COVERAGE_SQL` (via `_machine_match_sql()`), used by
+    `_ACTIVE_MAINTENANCE_SQL`, `_window_coverage()` (so `window["services"]`/
+    `service_names` everywhere are the resolved set) and `_legacy_service_id()`. Never
+    write a second copy of that logic, and never snapshot the resolved services into the
+    join table: a service mapped onto the VM later must be covered. A service with
+    `run_target = ''` is never covered by a machine, and an empty target is stored as
+    NULL, never `''`. `explicit_service_ids` is only the join-table rows (the form needs
+    them to tell a ticked box from a machine-covered service).
+  - `maintenance_windows.service_id` stays `NOT NULL` with its foreign key (an updater
+    rollback runs old code on the new database; don't rebuild the table). It always
+    holds a real service: the first named one, else the first the machine resolves to,
+    so saving a window that would cover nothing raises `ValueError` (the routes flash
+    it). `delete_service()` repoints it for machine windows so deleting that one service
+    doesn't cascade the whole window away. The `init_db()` multi-service backfill skips
+    windows with a target, or every start would turn the placeholder into a named
+    service.
+  - A window with a target is never auto-ended for covering nothing at its start;
+    `process_maintenance_windows()` emits one event with `"service": None` for it
+    (start or end), and `health._process_maintenance_and_notify()` handles that. Events
+    are computed from the coverage at that moment, no events in the middle.
+
   (`docs/HISTORY.md` → "Maintenance that still opened an incident".)
 - **Nothing opens an auto-incident or sends a down alert while a window covers the
   service, from any source.** `health._holds_back_incidents(service)` is the one

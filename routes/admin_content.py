@@ -470,31 +470,45 @@ def admin_incident_add_update(iid):
 
 
 # ---- Maintenance windows ----
-def _maintenance_devices(services):
-    """The machines the maintenance form offers as a shortcut, each with the ids of
-    the services mapped to it (services.run_target). Built from the services
-    themselves, never from the live VM snapshot: a machine nothing is mapped to has
-    nothing to select, and a VM that is off (so not detected) still has services on
-    it. The form only uses this to tick checkboxes - the window still stores plain
-    service ids, so everything downstream is unchanged."""
-    host_ids, vm_ids = [], {}
+def _maintenance_machines(services, current=None):
+    """The machines the maintenance form's "Target machine" select offers: the host,
+    and each VM name some service is mapped to (services.run_target), as
+    {"value": "host" | "vm:<name>", "label": ...}. Built from the services themselves,
+    never from the live VM snapshot: a VM that is off (so not detected) still has
+    services on it. `current` is the window's own target, kept in the list even when
+    nothing maps to it any more, so editing the window doesn't silently drop it."""
+    vm_names = {}
     for s in services:
-        target = (s.get("run_target") or "").strip()
-        if target == "host":
-            host_ids.append(s["id"])
-        elif target.startswith("vm:") and target[3:]:
-            vm_ids.setdefault(target[3:], []).append(s["id"])
-    devices = []
-    if host_ids:
-        devices.append({"label": f"Host ({platform.node()})", "service_ids": host_ids})
-    for name in sorted(vm_ids, key=str.lower):
-        devices.append({"label": f"VM: {name}", "service_ids": vm_ids[name]})
-    return devices
+        run_target = (s.get("run_target") or "").strip()
+        if run_target.startswith("vm:") and run_target[3:]:
+            vm_names.setdefault(run_target[3:].lower(), run_target[3:])
+    if current and current.startswith("vm:") and current[3:]:
+        vm_names.setdefault(current[3:].lower(), current[3:])
+    # The admin panel may name the host; nothing public does (db.maintenance_target_label).
+    machines = [{"value": "host", "label": f"Host ({platform.node()})"}]
+    for name in sorted(vm_names.values(), key=str.lower):
+        machines.append({"value": f"vm:{name}", "label": f"VM: {name}"})
+    return machines
 
 
 def _render_maintenance_form(services, window=None):
     return render_template("admin_maintenance_form.html", services=services, window=window,
-                           devices=_maintenance_devices(services), active="maintenance")
+                           machines=_maintenance_machines(services, window["target"] if window else None),
+                           active="maintenance")
+
+
+def _maintenance_form_data(window_applied=False):
+    """The submitted form as the plain dict db.create/update_maintenance_window() take.
+    An unticked include_vms checkbox submits nothing, so it is spelled out here. For a
+    window already in progress the machine is locked (its select is disabled, and a
+    disabled field submits nothing), so 'target' is left out entirely = leave it alone."""
+    data = request.form.to_dict()
+    if window_applied:
+        data.pop("target", None)
+        data.pop("include_vms", None)
+    else:
+        data["include_vms"] = "1" if request.form.get("include_vms") else "0"
+    return data
 
 
 @app.route("/admin/maintenance")
@@ -510,10 +524,15 @@ def admin_maintenance_new():
     services = db.list_services()
     if request.method == "POST":
         service_ids = request.form.getlist("service_id")
-        if not service_ids:
-            flash("Check at least one service.", "error")
+        target, error = db.clean_maintenance_target(request.form.get("target"))
+        if error or not (service_ids or target):
+            flash(error or "Check at least one service, or pick a target machine.", "error")
             return _render_maintenance_form(services)
-        db.create_maintenance_window(request.form, service_ids)
+        try:
+            db.create_maintenance_window(_maintenance_form_data(), service_ids)
+        except ValueError as exc:  # a machine nothing is mapped to, and no service ticked
+            flash(str(exc), "error")
+            return _render_maintenance_form(services)
         # Applies immediately rather than waiting for the next health-check cycle (up
         # to PORTAL_CHECK_INTERVAL_SECONDS later) - matters most for a window whose
         # start time is already in the past (e.g. "this has actually been going on
@@ -534,15 +553,23 @@ def admin_maintenance_edit(mid):
         flash("Maintenance window not found.", "error")
         return redirect(url_for("admin_maintenance"))
     if request.method == "POST":
-        # Once a window is already applied, its service selector is disabled
-        # client-side (see admin_maintenance_form.html) - a disabled <select> submits
-        # nothing at all, so pass service_ids=None (leave associated services alone)
-        # rather than reading an empty list and wiping every association.
-        service_ids = request.form.getlist("service_id") if not window["applied"] else None
-        if service_ids is not None and not service_ids:
-            flash("Check at least one service.", "error")
+        # Once a window is already applied, its service selector and machine select are
+        # disabled client-side (see admin_maintenance_form.html) - a disabled field
+        # submits nothing at all, so pass service_ids=None (leave associated services
+        # alone) and no target rather than reading an empty list and wiping every
+        # association.
+        applied = bool(window["applied"])
+        service_ids = request.form.getlist("service_id") if not applied else None
+        if not applied:
+            target, error = db.clean_maintenance_target(request.form.get("target"))
+            if error or not (service_ids or target):
+                flash(error or "Check at least one service, or pick a target machine.", "error")
+                return _render_maintenance_form(services, window)
+        try:
+            db.update_maintenance_window(mid, _maintenance_form_data(applied), service_ids)
+        except ValueError as exc:
+            flash(str(exc), "error")
             return _render_maintenance_form(services, window)
-        db.update_maintenance_window(mid, request.form, service_ids)
         health._process_maintenance_and_notify()
         flash("Maintenance window updated.", "success")
         return redirect(url_for("admin_maintenance"))

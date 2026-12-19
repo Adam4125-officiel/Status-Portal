@@ -849,6 +849,13 @@ def init_db():
     # '' = not mapped, 'host' = the machine this portal itself runs on, 'vm:<name>' =
     # a Hyper-V VM by name (no stable numeric VM id is available - see monitoring.py).
     _ensure_column(conn, "services", "run_target", "TEXT NOT NULL DEFAULT ''")
+    # A maintenance window can name a machine ('host' / 'vm:<name>', the vocabulary of
+    # services.run_target) on top of, or instead of, explicit services. NULL = no
+    # machine; '' is never stored. Which services that covers is resolved at read time
+    # (see _WINDOW_COVERAGE_SQL). maintenance_windows.service_id stays NOT NULL and
+    # real - see create_maintenance_window().
+    _ensure_column(conn, "maintenance_windows", "target", "TEXT DEFAULT NULL")
+    _ensure_column(conn, "maintenance_windows", "include_vms", "INTEGER NOT NULL DEFAULT 1")
     # Both off by default - run_target/dependencies started admin-only, these are an
     # explicit per-service opt-in to also show them on the public card.
     _ensure_column(conn, "services", "show_run_target_public", "INTEGER NOT NULL DEFAULT 0")
@@ -998,6 +1005,8 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_mw_services_window ON maintenance_window_services (window_id)",
         "CREATE INDEX IF NOT EXISTS idx_mw_services_service ON maintenance_window_services (service_id)",
         "CREATE INDEX IF NOT EXISTS idx_service_dependencies_service ON service_dependencies (service_id)",
+        # What a machine-targeted maintenance window joins on, on every public page load.
+        "CREATE INDEX IF NOT EXISTS idx_services_run_target ON services (run_target)",
         "CREATE INDEX IF NOT EXISTS idx_problem_reports_service ON problem_reports (service_id)",
         "CREATE INDEX IF NOT EXISTS idx_integrations_service ON integrations (service_id)",
         # get_open_auto_incident_for_service() runs every health-check cycle for every
@@ -1031,7 +1040,8 @@ def init_db():
         INSERT INTO maintenance_window_services (window_id, service_id, pre_status, pre_manual_override)
         SELECT id, service_id, pre_status, pre_manual_override FROM maintenance_windows
         WHERE id NOT IN (SELECT DISTINCT window_id FROM maintenance_window_services)
-    """)
+          AND target IS NULL
+    """)  # a machine window's service_id is only a placeholder, never an explicit pick
     conn.execute("""
         INSERT INTO incident_services (incident_id, service_id)
         SELECT id, service_id FROM incidents
@@ -1186,9 +1196,40 @@ def parse_int(raw, default=None, minimum=0, maximum=MAX_SQLITE_INT):
 # incident during a window (docs/HISTORY.md -> "Maintenance that still opened an
 # incident"). Nothing is written to a service by a window any more, so there is
 # nothing to restore and nothing to get out of step.
-_ACTIVE_MAINTENANCE_SQL = """
-    SELECT DISTINCT mws.service_id FROM maintenance_window_services mws
-    JOIN maintenance_windows w ON w.id = mws.window_id
+#
+# What a window covers is the services it names (maintenance_window_services) plus,
+# when it has a machine target, every service mapped onto that machine
+# (services.run_target). That second half is resolved here, at read time, so a service
+# mapped onto the VM after the window was created is covered too. This is the only
+# definition of coverage; every reader goes through it.
+#
+#   target 'vm:X'  -> services with run_target 'vm:X'.
+#   target 'host'  -> services with run_target 'host', and (include_vms) every service
+#                     mapped to a VM: Hyper-V VMs are detected from the portal's own
+#                     host, so they really do run on it.
+#   target NULL    -> no machine. A service with run_target '' is never covered by a
+#                     machine, whatever the target: the "<> ''" guard is not redundant
+#                     with "target is never ''".
+def _machine_match_sql(target, include_vms):
+    """The condition "service s runs on the machine `target` names", with `target` and
+    `include_vms` given as SQL expressions (a column, or a named parameter)."""
+    return f"""s.run_target <> '' AND (
+        ({target} = 'host' AND (s.run_target = 'host'
+                                OR ({include_vms} = 1 AND s.run_target LIKE 'vm:_%')))
+        OR ({target} LIKE 'vm:_%' AND s.run_target = {target}))"""
+
+
+# Columns: window_id, service_id, explicit (1 = named in the join table).
+_WINDOW_COVERAGE_SQL = f"""
+    SELECT window_id, service_id, 1 AS explicit FROM maintenance_window_services
+    UNION
+    SELECT w.id, s.id, 0 FROM maintenance_windows w
+    JOIN services s ON {_machine_match_sql("w.target", "w.include_vms")}
+"""
+
+_ACTIVE_MAINTENANCE_SQL = f"""
+    SELECT DISTINCT c.service_id FROM ({_WINDOW_COVERAGE_SQL}) c
+    JOIN maintenance_windows w ON w.id = c.window_id
     WHERE w.applied = 1 AND w.ended = 0
 """
 
@@ -1372,6 +1413,15 @@ def delete_service(service_id):
     # that got the integrations.service_id column via _ensure_column() (i.e. it existed
     # before that column did) never had that FK constraint defined in the first place.
     conn.execute("UPDATE integrations SET service_id=NULL WHERE service_id=?", (service_id,))
+    # maintenance_windows.service_id cascades. For a machine window it is only the
+    # legacy "always a real service" placeholder (see _legacy_service_id()), so deleting
+    # that one service must not delete the whole window: point it at another service.
+    # Only when none is left does the cascade take the window with it.
+    other = conn.execute("SELECT id FROM services WHERE id<>? ORDER BY sort_order, id LIMIT 1",
+                         (service_id,)).fetchone()
+    if other:
+        conn.execute("UPDATE maintenance_windows SET service_id=? WHERE service_id=? "
+                     "AND target IS NOT NULL", (other[0], service_id))
     conn.execute("DELETE FROM services WHERE id=?", (service_id,))
     conn.execute("DELETE FROM settings WHERE key IN (?, ?)",
                  (f"tls_alert_state:{service_id}", f"tls_expiry:{service_id}"))
@@ -2122,36 +2172,81 @@ def delete_integration(iid):
 
 
 # ---------- Maintenance windows ----------
+def maintenance_target_label(target, include_vms=True):
+    """What a window's machine target is called on a public page and in a notification:
+    None without one, 'Host' / 'Host and its VMs', 'VM: <name>'. Never the host's own
+    name (platform.node()): that is for the admin panel only."""
+    if target == "host":
+        return "Host and its VMs" if include_vms else "Host"
+    if target and target.startswith("vm:") and target[3:]:
+        return f"VM: {target[3:]}"
+    return None
+
+
+def clean_maintenance_target(raw):
+    """(target, error) for a submitted machine target: '' / 'host' / 'vm:<name>'.
+    Empty input is no target (None - never '', which would read as "every unmapped
+    service"); anything else that isn't a machine is an error message."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None, None
+    if raw == "host" or (raw.startswith("vm:") and raw[3:].strip()):
+        return raw, None
+    return None, "That isn't a machine this portal knows (expected the host or a VM)."
+
+
+def _window_coverage(conn, window_ids=None, full=False):
+    """{window_id: [service rows]} for what each window covers right now (see
+    _WINDOW_COVERAGE_SQL), ordered by sort_order, id, no duplicates. One query however
+    many windows; window_ids=None means every window. full=True returns whole service
+    rows, otherwise just id and name. Each row also carries `explicit` (named in the
+    join table, as opposed to covered only because of the machine)."""
+    sql = (f"SELECT c.window_id AS _window_id, c.explicit AS _explicit, "
+           f"{'s.*' if full else 's.id, s.name'} "
+           f"FROM ({_WINDOW_COVERAGE_SQL}) c JOIN services s ON s.id = c.service_id")
+    params = []
+    if window_ids is not None:
+        window_ids = list(window_ids)
+        if not window_ids:
+            return {}
+        sql += f" WHERE c.window_id IN ({','.join('?' * len(window_ids))})"
+        params = window_ids
+    sql += " ORDER BY s.sort_order, s.id"
+    by_window = {}
+    for row in conn.execute(sql, params).fetchall():
+        row = dict(row)
+        services = by_window.setdefault(row.pop("_window_id"), {})
+        explicit = row.pop("_explicit")
+        if row["id"] in services:  # named *and* on the machine: one row, still explicit
+            services[row["id"]]["explicit"] |= explicit
+        else:
+            services[row["id"]] = {**row, "explicit": explicit}
+    return {wid: list(services.values()) for wid, services in by_window.items()}
+
+
 def _get_window_services(window_id):
     conn = get_db()
-    rows = conn.execute("""
-        SELECT s.id, s.name FROM maintenance_window_services mws
-        JOIN services s ON s.id = mws.service_id
-        WHERE mws.window_id=? ORDER BY s.sort_order, s.id
-    """, (window_id,)).fetchall()
+    services = _window_coverage(conn, [window_id]).get(window_id, [])
     conn.close()
-    return [dict(r) for r in rows]
+    return [{"id": s["id"], "name": s["name"]} for s in services]
 
 
 def _attach_window_services(windows):
     """Every window's covered services in one grouped query, not one per window - this
-    runs for the public page, /api/status and the kiosk. Same rows and per-window order
-    as _get_window_services()."""
-    by_window = {w["id"]: [] for w in windows}
-    if by_window:
-        conn = get_db()
-        placeholders = ",".join("?" * len(by_window))
-        rows = conn.execute(f"""
-            SELECT mws.window_id, s.id, s.name FROM maintenance_window_services mws
-            JOIN services s ON s.id = mws.service_id
-            WHERE mws.window_id IN ({placeholders}) ORDER BY s.sort_order, s.id
-        """, list(by_window)).fetchall()
-        conn.close()
-        for r in rows:
-            by_window[r["window_id"]].append({"id": r["id"], "name": r["name"]})
+    runs for the public page, /api/status and the kiosk. Sets, on each window:
+    services / service_names (what it covers right now: the named services plus the
+    machine's, see _WINDOW_COVERAGE_SQL), explicit_service_ids (only the named ones -
+    the admin form needs to tell a ticked box from a machine-covered service) and
+    target_label."""
+    conn = get_db()
+    coverage = _window_coverage(conn, [w["id"] for w in windows]) if windows else {}
+    conn.close()
     for w in windows:
-        w["services"] = by_window[w["id"]]
+        covered = coverage.get(w["id"], [])
+        w["services"] = [{"id": s["id"], "name": s["name"]} for s in covered]
         w["service_names"] = ", ".join(s["name"] for s in w["services"])
+        w["explicit_service_ids"] = [s["id"] for s in covered if s["explicit"]]
+        w["target_label"] = maintenance_target_label(w.get("target"), w.get("include_vms", 1))
     return windows
 
 
@@ -2197,31 +2292,70 @@ def get_maintenance_window(mid):
     conn.close()
     if not row:
         return None
-    window = dict(row)
-    window["services"] = _get_window_services(mid)
-    window["service_names"] = ", ".join(s["name"] for s in window["services"])
-    return window
+    return _attach_window_services([dict(row)])[0]
+
+
+def _truthy(value):
+    return str(value).strip().lower() in ("1", "true", "on", "yes")
+
+
+def _legacy_service_id(conn, service_ids, target, include_vms):
+    """What maintenance_windows.service_id (NOT NULL, a real foreign key) is set to: the
+    first named service, else the first service the machine target resolves to right
+    now. ValueError when neither exists - a window has to cover something when it is
+    saved. The column can't be dropped or made nullable: an updater rollback runs old
+    code on this database, and its backfill would crash on a NULL."""
+    if service_ids:
+        return service_ids[0]
+    if target:
+        row = conn.execute(
+            f"SELECT s.id FROM services s WHERE {_machine_match_sql(':target', ':include_vms')} "
+            "ORDER BY s.sort_order, s.id LIMIT 1",
+            {"target": target, "include_vms": include_vms}).fetchone()
+        if row:
+            return row[0]
+    if target:
+        raise ValueError(f"Nothing runs on {maintenance_target_label(target, include_vms)} yet — "
+                         "check at least one service or pick another machine.")
+    raise ValueError("A maintenance window needs at least one service or a machine.")
+
+
+def _window_target(data):
+    """(target, include_vms) from submitted data. Empty means no machine (None, never
+    ''); include_vms only means something for the host, so it is stored as 1 otherwise."""
+    target, error = clean_maintenance_target(data.get("target"))
+    if error:
+        raise ValueError(error)
+    include_vms = 1 if target != "host" or _truthy(data.get("include_vms", 1)) else 0
+    return target, include_vms
 
 
 def create_maintenance_window(data, service_ids=None):
     """service_ids: explicit list for a multi-service window. Falls back to the
     single data['service_id'] when omitted, so existing single-service
-    callers/tests keep working unchanged - a window always needs at least one
-    service (unlike incidents, which may have none)."""
+    callers/tests keep working unchanged. data['target'] ('host' / 'vm:<name>') adds a
+    machine on top of, or instead of, those services - then service_ids may be empty.
+    ValueError when the window would cover nothing (no services, and the machine has
+    none mapped yet)."""
     if service_ids is None:
-        service_ids = [data["service_id"]]
-    service_ids = [int(sid) for sid in service_ids]
+        service_ids = [data["service_id"]] if data.get("service_id") not in (None, "") else []
+    service_ids = [int(sid) for sid in dict.fromkeys(int(sid) for sid in service_ids)]
+    target, include_vms = _window_target(data)
     conn = get_db()
-    cur = conn.execute("""
-        INSERT INTO maintenance_windows (service_id, title, description, starts_at, ends_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (service_ids[0], data["title"], data.get("description", ""),
-          data["starts_at"], data["ends_at"], now_iso()))
-    new_id = cur.lastrowid
-    conn.executemany("INSERT INTO maintenance_window_services (window_id, service_id) VALUES (?, ?)",
-                      [(new_id, sid) for sid in dict.fromkeys(service_ids)])
-    conn.commit()
-    conn.close()
+    try:
+        legacy_id = _legacy_service_id(conn, service_ids, target, include_vms)
+        cur = conn.execute("""
+            INSERT INTO maintenance_windows (service_id, title, description, starts_at, ends_at,
+                                             created_at, target, include_vms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (legacy_id, data["title"], data.get("description", ""),
+              data["starts_at"], data["ends_at"], now_iso(), target, include_vms))
+        new_id = cur.lastrowid
+        conn.executemany("INSERT INTO maintenance_window_services (window_id, service_id) VALUES (?, ?)",
+                          [(new_id, sid) for sid in service_ids])
+        conn.commit()
+    finally:
+        conn.close()
     return new_id
 
 
@@ -2229,20 +2363,47 @@ def update_maintenance_window(mid, data, service_ids=None):
     """service_ids left as None means "leave the associated services alone" - the
     admin route only passes an explicit list before a window has started (see
     routes/admin_content.py): the "Maintenance started" notification already named
-    the services it had then, and the matching "ended" one should name the same."""
+    the services it had then, and the matching "ended" one should name the same.
+    The machine target works the same way: 'target' absent from data means leave it
+    alone. The legacy service_id is recomputed from whatever results (see
+    _legacy_service_id()); ValueError, with nothing changed, when it would cover nothing."""
     conn = get_db()
-    conn.execute("""
-        UPDATE maintenance_windows SET title=?, description=?, starts_at=?, ends_at=? WHERE id=?
-    """, (data["title"], data.get("description", ""), data["starts_at"], data["ends_at"], mid))
-    if service_ids is not None:
-        service_ids = [int(sid) for sid in dict.fromkeys(int(sid) for sid in service_ids)]
-        conn.execute("DELETE FROM maintenance_window_services WHERE window_id=?", (mid,))
-        conn.executemany("INSERT INTO maintenance_window_services (window_id, service_id) VALUES (?, ?)",
-                          [(mid, sid) for sid in service_ids])
-        if service_ids:
-            conn.execute("UPDATE maintenance_windows SET service_id=? WHERE id=?", (service_ids[0], mid))
-    conn.commit()
-    conn.close()
+    try:
+        current = conn.execute("SELECT target, include_vms FROM maintenance_windows WHERE id=?",
+                               (mid,)).fetchone()
+        if current is None:
+            return
+        if service_ids is None and "target" not in data:
+            # Only the text and times: nothing about what it covers changes, so there
+            # is nothing to validate - a running machine window that has nothing mapped
+            # right now must still be renameable.
+            conn.execute("UPDATE maintenance_windows SET title=?, description=?, starts_at=?, ends_at=? "
+                         "WHERE id=?", (data["title"], data.get("description", ""),
+                                        data["starts_at"], data["ends_at"], mid))
+            conn.commit()
+            return
+        if "target" in data:
+            target, include_vms = _window_target(data)
+        else:
+            target, include_vms = current["target"], current["include_vms"]
+        if service_ids is not None:
+            service_ids = [int(sid) for sid in dict.fromkeys(int(sid) for sid in service_ids)]
+        explicit = service_ids if service_ids is not None else [r[0] for r in conn.execute(
+            "SELECT service_id FROM maintenance_window_services WHERE window_id=? "
+            "ORDER BY rowid", (mid,)).fetchall()]
+        legacy_id = _legacy_service_id(conn, explicit, target, include_vms)
+        conn.execute("""
+            UPDATE maintenance_windows SET title=?, description=?, starts_at=?, ends_at=?,
+                   service_id=?, target=?, include_vms=? WHERE id=?
+        """, (data["title"], data.get("description", ""), data["starts_at"], data["ends_at"],
+              legacy_id, target, include_vms, mid))
+        if service_ids is not None:
+            conn.execute("DELETE FROM maintenance_window_services WHERE window_id=?", (mid,))
+            conn.executemany("INSERT INTO maintenance_window_services (window_id, service_id) VALUES (?, ?)",
+                              [(mid, sid) for sid in service_ids])
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def delete_maintenance_window(mid):
@@ -2262,6 +2423,13 @@ def process_maintenance_windows():
     {"event": "maintenance_started"|"maintenance_ended", "service": ..., "window": ...},
     one per covered service, so the caller can send the notifications.
 
+    Coverage is resolved when the event is made (see _WINDOW_COVERAGE_SQL): a service
+    mapped onto the window's machine in between is named at the end but wasn't at the
+    start, and that is all the difference there is - no events in the middle. A window
+    with a machine target that covers nothing at that moment gets exactly one event
+    with "service": None, so a notification still goes out (and the caller must cope
+    with no name).
+
     Those two flags are all it writes. Whether a service is in maintenance is read
     from them (list_services()), never written into the service itself, which is why
     two overlapping windows just work: the service stays covered while either is in
@@ -2272,12 +2440,12 @@ def process_maintenance_windows():
     events = []
     conn = get_db()
 
-    def covered_services(window_id):
-        return [dict(r) for r in conn.execute("""
-            SELECT s.* FROM maintenance_window_services mws
-            JOIN services s ON s.id = mws.service_id
-            WHERE mws.window_id=? ORDER BY s.sort_order, s.id
-        """, (window_id,)).fetchall()]
+    def covered_services(window):
+        services = _window_coverage(conn, [window["id"]], full=True).get(window["id"], [])
+        for s in services:
+            s.pop("explicit", None)
+        # A machine window covering nothing still happened: one event, no service.
+        return services or ([None] if window["target"] else [])
 
     # Deliberately not filtering on ends_at here: a window entirely missed (e.g. the
     # app was down for its whole scheduled span) should still get applied and then
@@ -2288,8 +2456,8 @@ def process_maintenance_windows():
     """, (now,)).fetchall()
     for row in due_to_start:
         window = dict(row)
-        services = covered_services(window["id"])
-        if not services:
+        services = covered_services(window)
+        if not services:  # no machine, and nothing named any more: nothing to announce
             conn.execute("UPDATE maintenance_windows SET applied=1, ended=1 WHERE id=?", (window["id"],))
             continue
         conn.execute("UPDATE maintenance_windows SET applied=1 WHERE id=?", (window["id"],))
@@ -2302,7 +2470,7 @@ def process_maintenance_windows():
         window = dict(row)
         conn.execute("UPDATE maintenance_windows SET ended=1 WHERE id=?", (window["id"],))
         events.extend({"event": "maintenance_ended", "service": s, "window": window}
-                      for s in covered_services(window["id"]))
+                      for s in covered_services(window))
 
     conn.commit()
     conn.close()

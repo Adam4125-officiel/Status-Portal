@@ -9,16 +9,9 @@
 <form method="POST" class="form-panel">
   <div class="field">
     <label id="service_id_label">Service(s)</label>
-    {% set selected_ids = window.services|map(attribute='id')|list if window else [] %}
-    {% if devices and not (window and window.applied) %}
-    <div class="device-picker" role="group" aria-label="Select every service on a machine">
-      <span class="device-picker-label">Whole machine:</span>
-      {% for d in devices %}
-      <button type="button" class="btn secondary device-pick" aria-pressed="false"
-              data-service-ids="{{ d.service_ids|join(',') }}">{{ d.label }} <span class="device-pick-count">{{ d.service_ids|length }}</span></button>
-      {% endfor %}
-    </div>
-    {% endif %}
+    {# Only the services the admin ticked; the ones covered through the machine are not boxes. #}
+    {% set selected_ids = window.explicit_service_ids if window else [] %}
+    {% set locked = window and window.applied %}
     <div class="checkbox-list" role="group" aria-labelledby="service_id_label">
       {% for s in services %}
       <label class="field-check">
@@ -30,9 +23,30 @@
       {% endfor %}
     </div>
     <div class="field-hint">
-      Check as many as apply — the window applies to every service you select.
-      {% if devices and not (window and window.applied) %}A machine button ticks every service whose "Runs on" is that machine (click again to untick them); you can still adjust the list by hand afterwards. Services with no "Runs on" set aren't part of any machine.{% endif %}
-      {% if window and window.applied %}This window is already active, so its services can't be changed here anymore (only the title/description/times below).{% endif %}
+      Check as many as apply — the window applies to every service you select, plus whatever runs on the target machine below.
+      {% if locked %}This window is already active, so its services and machine can't be changed here anymore (only the title/description/times below).{% endif %}
+    </div>
+  </div>
+  <div class="field">
+    <label for="target">Target machine (optional)</label>
+    <select id="target" name="target" {{ 'disabled' if locked }}>
+      <option value="">— none —</option>
+      {% for m in machines %}
+      <option value="{{ m.value }}" {{ 'selected' if window and window.target == m.value }}>{{ m.label }}</option>
+      {% endfor %}
+    </select>
+    <label class="field-check" id="include_vms_row" style="margin-top: 8px;">
+      <input type="checkbox" name="include_vms" value="1" id="include_vms"
+             {{ 'checked' if not window or window.include_vms }}
+             {{ 'disabled' if locked }}>
+      Include its VMs
+    </label>
+    <div class="field-hint">
+      Every service whose "Runs on" is this machine is covered while the window is in progress, including services mapped to it later. Services with no "Runs on" are never covered this way.
+      {% if window and window.target %}
+      {% set via_machine = window.services|rejectattr('id', 'in', window.explicit_service_ids)|map(attribute='name')|list %}
+      {% if via_machine %}Covered through the machine right now: {{ via_machine|join(', ') }}.{% endif %}
+      {% endif %}
     </div>
   </div>
   <div class="field">

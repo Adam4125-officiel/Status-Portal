@@ -30,37 +30,14 @@
     });
   }
 
-  // "Whole machine" buttons: tick every service mapped to that VM/host. A button
-  // shows pressed while all of its services are ticked; clicking it then unticks
-  // them. Recomputed on every change, so ticking by hand keeps the buttons honest.
-  var deviceButtons = document.querySelectorAll('.device-pick');
-  function boxesFor(btn) {
-    var ids = (btn.getAttribute('data-service-ids') || '').split(',');
-    var boxes = [];
-    ids.forEach(function (id) {
-      var box = document.querySelector('input[name="service_id"][value="' + id + '"]');
-      if (box && !box.disabled) boxes.push(box);
-    });
-    return boxes;
+  // "Include its VMs" only means something for the host, so it is hidden for any other
+  // target (the server ignores it then too).
+  var targetSelect = document.getElementById('target');
+  var includeRow = document.getElementById('include_vms_row');
+  function syncIncludeVms() {
+    if (!targetSelect || !includeRow) return;
+    includeRow.hidden = targetSelect.value !== 'host';
   }
-  function refreshDeviceButtons() {
-    Array.prototype.forEach.call(deviceButtons, function (btn) {
-      var boxes = boxesFor(btn);
-      var all = boxes.length > 0 && boxes.every(function (b) { return b.checked; });
-      btn.setAttribute('aria-pressed', all ? 'true' : 'false');
-    });
-  }
-  Array.prototype.forEach.call(deviceButtons, function (btn) {
-    btn.addEventListener('click', function (e) {
-      e.preventDefault();
-      var boxes = boxesFor(btn);
-      var all = boxes.every(function (b) { return b.checked; });
-      boxes.forEach(function (b) { b.checked = !all; });
-      refreshDeviceButtons();
-    });
-  });
-  document.querySelectorAll('input[name="service_id"]').forEach(function (box) {
-    box.addEventListener('change', refreshDeviceButtons);
-  });
-  refreshDeviceButtons();
+  if (targetSelect) targetSelect.addEventListener('change', syncIncludeVms);
+  syncIncludeVms();
 })();

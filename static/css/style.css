@@ -1198,18 +1198,9 @@ footer.foot {
 }
 .checkbox-list .field-check { padding: 4px 0; }
 .checkbox-list .field-check:has(input:disabled) { opacity: 0.55; }
-/* Maintenance form: "Whole machine" shortcut buttons above the service list. */
-.device-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.device-picker-label { font-size: 12px; color: var(--text-faint); }
-.device-picker .btn { padding: 5px 10px; font-size: 12px; }
-.device-picker .btn[aria-pressed="true"] { border-color: var(--maint); color: var(--maint); background: var(--maint-dim); }
-.device-pick-count { opacity: 0.6; margin-left: 2px; }
+/* "Include its VMs" on the maintenance form is hidden unless the host is the target;
+   .field-check sets display, which would otherwise win over the hidden attribute. */
+.field-check[hidden] { display: none; }
 
 /* Collapsible "Advanced settings" block inside a .form-panel (e.g. the combined
    new-service+status-check wizard) - fields most people leave at their

@@ -19,7 +19,7 @@
     <tbody>
       {% for w in windows %}
       <tr>
-        <td>{{ w.service_names or '—' }}</td>
+        <td>{{ w.service_names or '—' }}{% if w.target_label %}<div class="field-hint">on {{ w.target_label }}</div>{% endif %}</td>
         <td>{{ w.title }}</td>
         <td>{{ w.starts_at[:16].replace('T', ' ') }}</td>
         <td>{{ w.ends_at[:16].replace('T', ' ') }}</td>
