@@ -1719,8 +1719,11 @@ def _items(body):
 def test_impact_marks_the_services_that_depend_on_one_in_maintenance(enabled):
     _impact_scenario()
     items = _items(_summary(enabled, "?services=all&impact=1"))
-    assert items["Sonarr"]["imp"] == 1 and items["Bazarr"]["imp"] == 1
-    assert "imp" not in items["Radarr"] and "imp" not in items["Plex"]
+    body = _summary(enabled, "?services=all&impact=1")
+    listed = body["services"]["items"]
+    assert [listed[i]["name"] for i in body["services"]["imp"]] == ["Bazarr", "Sonarr"]   # worst first
+    assert body["services"]["imp"] == sorted(body["services"]["imp"])      # ascending indices
+    assert all("imp" not in i for i in listed)                             # nothing per item
     # Display only: nobody's status moved.
     assert (items["Sonarr"]["status"], items["Bazarr"]["status"], items["Radarr"]["status"]) == (
         "operational", "degraded", "maintenance")
@@ -1729,9 +1732,8 @@ def test_impact_marks_the_services_that_depend_on_one_in_maintenance(enabled):
 def test_impact_never_carries_names_in_the_compact_answer(enabled):
     _impact_scenario()
     raw = _get(enabled, "?services=all&impact=1&sections=services").data
-    assert b"impacted_by" not in raw and b'"imp":1' in raw
-    assert set(_items(json.loads(raw))["Sonarr"]) == {"name", "status", "ms", "imp"} or \
-        set(_items(json.loads(raw))["Sonarr"]) == {"name", "status", "imp"}
+    assert b"impacted_by" not in raw and b'"imp":[' in raw
+    assert set(_items(json.loads(raw))["Sonarr"]) <= {"name", "status", "ms"}
 
 
 @pytest.mark.parametrize("query", ["", "&impact=", "&impact=0", "&impact=true", "&impact=yes", "&impact=2",
@@ -1752,8 +1754,17 @@ def test_the_default_answer_is_unchanged_by_impact_data_existing(enabled):
 def test_impact_marks_only_listed_services(enabled):
     """Without services=all only the unhealthy ones are listed, so only they can carry it."""
     _impact_scenario()
-    items = _items(_summary(enabled, "?impact=1"))
-    assert set(items) == {"Radarr", "Bazarr"} and items["Bazarr"]["imp"] == 1
+    body = _summary(enabled, "?impact=1")
+    names = [i["name"] for i in body["services"]["items"]]
+    assert names == ["Bazarr", "Radarr"] and body["services"]["imp"] == [0]
+
+
+def test_imp_is_absent_when_nothing_listed_is_impacted(enabled):
+    db.create_service({"name": "Alone", "url": "", "status": "down"})
+    assert "imp" not in _summary(enabled, "?impact=1")["services"]
+    _impact_scenario()
+    assert "imp" not in _summary(enabled, "?impact=1&sections=incidents")          # no services section at all
+    assert "imp" not in _summary(enabled, "?sections=services")["services"]        # not asked for
 
 
 def test_detail_full_lists_the_names_of_what_is_in_maintenance_only_when_the_service_publishes_them(enabled):
@@ -1762,9 +1773,11 @@ def test_detail_full_lists_the_names_of_what_is_in_maintenance_only_when_the_ser
     assert items["Sonarr"]["impacted_by"] == ["Radarr"]
     assert items["Bazarr"]["impacted_by"] == []          # impacted, but doesn't publish dependencies
     assert "impacted_by" not in items["Plex"] and "impacted_by" not in items["Radarr"]
-    assert all("imp" not in i for i in items.values())     # that is impact=1's marker
-    both = _items(_summary(enabled, "?sections=services&services=all&detail=full&impact=1"))
-    assert both["Sonarr"]["imp"] == 1 and both["Sonarr"]["impacted_by"] == ["Radarr"]
+    assert "imp" not in _summary(enabled, "?sections=services&services=all&detail=full")["services"]
+    body = _summary(enabled, "?sections=services&services=all&detail=full&impact=1")
+    both = _items(body)
+    assert both["Sonarr"]["impacted_by"] == ["Radarr"] and "imp" not in both["Sonarr"]
+    assert [body["services"]["items"][i]["name"] for i in body["services"]["imp"]] == ["Bazarr", "Sonarr"]
 
 
 def test_the_services_section_in_full_mode_has_no_impact_keys_when_nothing_is_in_maintenance(enabled):
@@ -1830,15 +1843,12 @@ def _seed_impacted_worst_case(nasty, services=60, muted=True):
 
 @pytest.mark.parametrize("muted", [
     pytest.param(False, id="the service in maintenance takes one of the 40 slots"),
-    pytest.param(True, id="every one of the 40 listed services is impacted", marks=pytest.mark.xfail(
-        strict=True, reason="8913 -> 9233 bytes: 17 over MAX_BYTES_ALL_WITH_VMS. The compact ceiling is "
-                            "not moved by this change; see docs/claude/device-api.md -> impact=1")),
+    pytest.param(True, id="every one of the 40 listed services is impacted"),
 ])
 def test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling(enabled, monkeypatch, muted):
     """Status-ESP's biggest request, plus impact=1: the ceiling the firmware sizes its buffer by
-    (MAX_BYTES_ALL_WITH_VMS) has to hold. Each marker is 8 bytes (`,"imp":1`), 40 listed services
-    is 320, and the adversarial answer without the parameter is already 8913. With the muted
-    service in maintenance out of the list all 40 carry it and the answer is 17 bytes too big."""
+    (MAX_BYTES_ALL_WITH_VMS) has to hold. The adversarial answer without the parameter is 8,913
+    bytes; `"imp":[0,...,39]` for all 40 listed services adds 118."""
     nasty = _worst_case_text()
     sid = _seed_impacted_worst_case(nasty, muted=muted)
     for i in range(10):
@@ -1867,10 +1877,13 @@ def test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling(
     without = len(_get(enabled, query).data)
     raw = _get(enabled, query + "&impact=1").data
     print("IMPACT WORST", without, "->", len(raw))
-    assert len(raw) < device_api.MAX_BYTES_ALL_WITH_VMS, f"{len(raw)} bytes (was {without})"
-    items = json.loads(raw)["services"]["items"]
-    assert len(items) == device_api.ALL_SERVICE_ITEMS
-    assert sum(1 for i in items if i.get("imp")) == device_api.ALL_SERVICE_ITEMS - (0 if muted else 1)
+    assert len(raw) <= device_api.MAX_BYTES_ALL_WITH_VMS == 9216, f"{len(raw)} bytes (was {without})"
+    section = json.loads(raw)["services"]
+    assert len(section["items"]) == device_api.ALL_SERVICE_ITEMS
+    assert len(section["imp"]) == device_api.ALL_SERVICE_ITEMS - (0 if muted else 1)
+    if muted:
+        assert section["imp"] == list(range(40))
+        assert (without, len(raw)) == (8913, 9031)
 
 
 def test_impact_in_the_default_size_request_stays_under_the_hard_cap(enabled):
@@ -1888,4 +1901,4 @@ def test_impact_in_the_default_size_request_stays_under_the_hard_cap(enabled):
     raw = _get(enabled, "?impact=1").data
     print("IMPACT DEFAULT WORST", len(raw))
     assert len(raw) < device_api.MAX_BYTES, f"{len(raw)} bytes"
-    assert sum(1 for i in json.loads(raw)["services"]["items"] if i.get("imp")) >= 5
+    assert len(json.loads(raw)["services"]["imp"]) >= 5

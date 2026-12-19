@@ -300,9 +300,11 @@ def services_section(services, include_ok=False, limits=COMPACT, with_impact=Fal
     (or, with ``include_ok``, every service, worst first, up to ALL_SERVICE_ITEMS). ``limits``
     (``FULL`` for ``detail=full``) sets those caps and the length of a name.
 
-    ``with_impact`` (``impact=1``) marks each listed service that depends, directly or not, on one
-    in maintenance with ``"imp":1`` - display only, its ``status`` is what it was. Nothing but the
-    marker is added, so a compact answer grows by 8 bytes per marked item. A ``detail=full`` item
+    ``with_impact`` (``impact=1``) adds one section-level field, ``"imp": [indices]``: the 0-based
+    positions in ``items`` of the listed services that depend, directly or not, on one in
+    maintenance - display only, their ``status`` is what it was. Absent when none is impacted. One
+    field, not a marker per item, so the worst case (40 listed services) is about 118 bytes
+    instead of 320 and the compact ceilings hold. A ``detail=full`` item
     that is impacted also carries ``impacted_by`` (the in-maintenance names, or ``[]`` when the
     service doesn't publish its dependencies), with or without ``impact=1``.
 
@@ -322,6 +324,7 @@ def services_section(services, include_ok=False, limits=COMPACT, with_impact=Fal
     section.update(counts)
     cap = limits.all_service_items if include_ok else limits.service_items
     items = []
+    impacted_at = []
     for s in listed[:cap]:
         item = {"name": text(s.get("name"), limits.service_name_bytes), "status": s["status"]}
         # With include_ok, how long the last check took to answer, for the services whose tag a
@@ -331,8 +334,7 @@ def services_section(services, include_ok=False, limits=COMPACT, with_impact=Fal
         if include_ok and ms is not None and ms >= 0 and s["status"] in ("operational", "slow"):
             item["ms"] = int(ms)
         if s.get("impacted_by_maintenance"):
-            if with_impact:
-                item["imp"] = 1
+            impacted_at.append(len(items))
             if limits.full:
                 # Names are infrastructure detail: only from a service that publishes its
                 # dependencies, the same opt-in as the public card.
@@ -341,6 +343,8 @@ def services_section(services, include_ok=False, limits=COMPACT, with_impact=Fal
                 ) if s.get("show_dependencies_public") else []
         items.append(item)
     section["items"] = items
+    if with_impact and impacted_at:
+        section["imp"] = impacted_at
     return section
 
 

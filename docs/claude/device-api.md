@@ -217,9 +217,12 @@ change the shape and the example changes with it.
   **display only**: it never touches `status`, the overall status, an incident or the health loop
   (tests pin all of that). Shipped names, frozen:
   - Request: `impact=1` (exactly `1`; anything else is the answer sent before it existed). With it
-    each *listed* service item that is impacted carries `"imp":1` - 8 bytes, and no names, in the
-    compact answer. Without `services=all` only the unhealthy services are listed, so an impacted
-    operational service is only marked in a `services=all` answer.
+    the `services` section gets ONE field, `"imp":[indices]`: the 0-based positions in that
+    section's `items` of the listed services that are impacted, ascending, no names. Present only
+    with `impact=1` and at least one impacted listed item. Without `services=all` only the
+    unhealthy services are listed, so an impacted operational service is only reported in a
+    `services=all` answer. (It was a `"imp":1` per item first; 40 of those did not fit the
+    ceiling, and one array does.)
   - `detail=full` (with or without `impact=1`): an impacted service item also carries
     `"impacted_by":[names]` (at most `FULL_IMPACTED_BY_ITEMS` = 4, cut like any name), `[]` when that
     service does not publish its dependencies (`show_dependencies_public`) - the names are
@@ -232,9 +235,6 @@ change the shape and the example changes with it.
   - **Budget.** The compact request Status-ESP sends (every section incl. `vms`, `services=all`,
     `resources=all`, `jellyfin=1`) measures 8,913 bytes adversarially against
     `MAX_BYTES_ALL_WITH_VMS` = 9,216. Adding `impact=1` with every one of the 40 listed services
-    impacted measures **9,233: 17 bytes over**, and the test for exactly that case is a strict
-    `xfail` (`test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling`). With the
-    service in maintenance taking one of the 40 slots it is 9,214 (2 bytes under). The compact
-    ceilings were **not** moved; a firmware that sends `impact=1` needs a new, larger ceiling (or a
-    cap on marked items) decided with the firmware's buffer in mind - that is Status-ESP's call.
-    The default-size request (`impact=1` alone) measures 3,277 against 4,096.
+    impacted measures **9,031 bytes (+118)** (`"imp":[0,1,...,39]`), asserted in
+    `test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling`. The compact
+    ceilings are untouched. The default-size request (`impact=1` alone) measures 3,277 against 4,096.
