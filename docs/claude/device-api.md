@@ -179,9 +179,10 @@ change the shape and the example changes with it.
   contains a comma or that the old string cut, which is why it exists at all. Empty names are skipped
   before the 16-name cap counts.
 - **`detail=full` has its own ceilings, in tens of kilobytes, and they are asserted like the others.**
-  `MAX_BYTES_FULL_SECTIONS` (112 KB) is for the plugin's exact request and `MAX_BYTES_FULL` (116 KB)
+  `MAX_BYTES_FULL_SECTIONS` (196 KB) is for the plugin's exact request and `MAX_BYTES_FULL` (200 KB)
   for the largest answer the endpoint can ever give (every section, every modifier, `vms` and
-  `detail=full`); the adversarial worst cases measure 112,785 and 115,576 bytes
+  `detail=full`); the adversarial worst cases measure 197,783 and 200,574 bytes (112,785 and 115,576 before maintenance
+  updates and impact; those two additions are most of the growth)
   (`test_the_plugins_worst_possible_request_fits_its_ceiling`,
   `test_the_largest_possible_full_answer_fits_its_ceiling`), where most of it is the maintenance list
   (20 windows x title, string, description and a 16-name array, all made of characters JSON has to
@@ -208,3 +209,32 @@ change the shape and the example changes with it.
   a faked VM cache here (this sandbox has no Hyper-V). Firmware 1.1.0 draws it, and keeps its text
   clear of the plastic over the glass (the last ~16 px at the bottom are hidden on the owner's
   SmallTV-Ultra) - that is the firmware's rule, in its CLAUDE.md, not this repository's.
+- **`impact=1` marks the services that may be disrupted by maintenance; `detail=full` adds
+  the maintenance extras.** A service is *impacted* when it is not itself in maintenance and
+  something it depends on, transitively, is (`db._impacted_by_maintenance()`, a BFS with a visited
+  set, one query for the edges and none at all while no window is in progress; it adds
+  `impacted_by_maintenance` and `impacted_by` to every row `list_services()` returns). It is
+  **display only**: it never touches `status`, the overall status, an incident or the health loop
+  (tests pin all of that). Shipped names, frozen:
+  - Request: `impact=1` (exactly `1`; anything else is the answer sent before it existed). With it
+    the `services` section gets ONE field, `"imp":[indices]`: the 0-based positions in that
+    section's `items` of the listed services that are impacted, ascending, no names. Present only
+    with `impact=1` and at least one impacted listed item. Without `services=all` only the
+    unhealthy services are listed, so an impacted operational service is only reported in a
+    `services=all` answer. (It was a `"imp":1` per item first; 40 of those did not fit the
+    ceiling, and one array does.)
+  - `detail=full` (with or without `impact=1`): an impacted service item also carries
+    `"impacted_by":[names]` (at most `FULL_IMPACTED_BY_ITEMS` = 4, cut like any name), `[]` when that
+    service does not publish its dependencies (`show_dependencies_public`) - the names are
+    infrastructure detail - and no key at all when it is not impacted.
+  - `detail=full` maintenance items gain `"target"` (the public label such as `VM: Media`, absent
+    without one), `"extended":true` + `"original_ends"` (ISO UTC, only once extended) and
+    `"updates":[{"at","message"}]` - newest first, `FULL_MAINTENANCE_UPDATE_ITEMS` = 3, messages cut
+    at `FULL_MAINTENANCE_UPDATE_BYTES` = 200, always present (`[]` when none). None of it is in the
+    compact answer.
+  - **Budget.** The compact request Status-ESP sends (every section incl. `vms`, `services=all`,
+    `resources=all`, `jellyfin=1`) measures 8,913 bytes adversarially against
+    `MAX_BYTES_ALL_WITH_VMS` = 9,216. Adding `impact=1` with every one of the 40 listed services
+    impacted measures **9,031 bytes (+118)** (`"imp":[0,1,...,39]`), asserted in
+    `test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling`. The compact
+    ceilings are untouched. The default-size request (`impact=1` alone) measures 3,277 against 4,096.

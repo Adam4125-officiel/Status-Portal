@@ -67,7 +67,12 @@ _logger = logging.getLogger("app")
 def admin_resources():
     snapshot = monitoring.get_resource_snapshot()
     vms = monitoring.get_cached_vm_snapshot()
-    return render_template("admin_resources.html", snapshot=snapshot, vms=vms, visible=ADMIN_RESOURCE_VISIBLE,
+    # The VMs some service is mapped to: only those get a "Maintenance now" button (a
+    # window on a VM nothing runs on would be refused anyway). Exact names, like coverage.
+    mapped_vms = {s["run_target"][3:] for s in db.list_services()
+                  if s["run_target"].startswith("vm:") and s["run_target"][3:]}
+    return render_template("admin_resources.html", snapshot=snapshot, vms=vms, mapped_vms=mapped_vms,
+                           visible=ADMIN_RESOURCE_VISIBLE,
                             refresh_seconds=config.RESOURCE_REFRESH_SECONDS,
                             totp_enabled=twofactor.is_enabled(), active="resources")
 

@@ -1,15 +1,27 @@
 <div class="incident-bubble">
   <div class="incident__body">
     <div class="incident__head">
-      <span class="incident__title">{{ w.service_names }} — {{ w.title }}</span>
+      <span class="incident__title">{{ w.service_names or w.target_label }} — {{ w.title }}</span>
       {% if history %}<span class="badge resolved">Ended</span>
-      {% elif w.applied %}<span class="badge investigating">In progress</span>
+      {% elif w.applied %}<span class="incident__badges"><span class="badge investigating">In progress</span>{% if w.extended %} <span class="badge monitoring">Extended</span>{% endif %}</span>
       {% else %}<span class="badge monitoring">Scheduled</span>{% endif %}
     </div>
+    {% if w.target_label %}<div class="incident__desc">Maintenance on {{ w.target_label }}</div>{% endif %}
     {% if w.description %}<div class="incident__desc">{{ w.description|richtext }}</div>{% endif %}
     <div class="incident__time">
       <span class="local-time" data-utc="{{ w.starts_at }}">{{ w.starts_at[:16].replace('T', ' ') }} UTC</span> →
       <span class="local-time" data-utc="{{ w.ends_at }}">{{ w.ends_at[:16].replace('T', ' ') }} UTC</span>
+      {% if w.extended and not history %}· originally until <span class="local-time" data-utc="{{ w.original_ends_at }}">{{ w.original_ends_at[:16].replace('T', ' ') }} UTC</span>{% endif %}
     </div>
+    {% if w.updates %}
+    <div class="incident-updates">
+      {% for u in w.updates %}
+        <div class="incident-updates__row">
+          <div class="incident-updates__msg">{{ u.message|richtext }}</div>
+          <span class="incident-updates__time local-time" data-utc="{{ u.created_at }}">{{ u.created_at[:16].replace('T', ' ') }} UTC</span>
+        </div>
+      {% endfor %}
+    </div>
+    {% endif %}
   </div>
 </div>

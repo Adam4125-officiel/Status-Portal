@@ -60,11 +60,13 @@ MAX_BYTES_ALL_WITH_VMS = 9216
 # answer the endpoint can ever give: every section, every modifier, ``vms`` and ``detail=full``.
 # A realistic full answer is a few kilobytes (about 4 KB for 30 services, 3 incidents, 5 windows and
 # 3 announcements). Most of the worst case is the maintenance list: 20 windows, each with a title, a
-# service string, a 400-byte description and a name array of 16 names, all made of characters that
-# JSON has to escape. Raising any FULL_* cap means re-running the worst-case tests in
+# service string, a 400-byte description, a name array of 16 names, three progress updates and a
+# machine and an extension, all made of characters that JSON has to escape; and each of the 100
+# services can name the (up to) 4 services in maintenance it depends on (``impacted_by``). Those
+# two additions took the worst cases from 112,785 / 115,576 to 197,783 / 200,574 bytes. Raising any FULL_* cap means re-running the worst-case tests in
 # tests/test_device_api.py and moving these two numbers, not trusting arithmetic.
-MAX_BYTES_FULL_SECTIONS = 114688   # 112 KB; the adversarial worst case measures 112,785 bytes
-MAX_BYTES_FULL = 118784            # 116 KB; the adversarial worst case measures 115,576 bytes
+MAX_BYTES_FULL_SECTIONS = 200704   # 196 KB; the adversarial worst case measures 197,783 bytes
+MAX_BYTES_FULL = 204800            # 200 KB; the adversarial worst case measures 200,574 bytes
 
 # The request's `sections` values, in the order they appear in the response. An absent or
 # blank `sections` means exactly these.
@@ -134,6 +136,9 @@ FULL_ANNOUNCEMENT_ITEMS = 10
 FULL_ANNOUNCEMENT_TITLE_BYTES = 100
 FULL_ANNOUNCEMENT_TEXT_BYTES = 500
 FULL_SERVICE_LIST_ITEMS = 16      # names in one incident's / window's ``service_names`` array
+FULL_MAINTENANCE_UPDATE_ITEMS = 3     # progress updates listed per window (newest first)
+FULL_MAINTENANCE_UPDATE_BYTES = 200   # one update's message, cut like every other string
+FULL_IMPACTED_BY_ITEMS = 4            # names in a service's ``impacted_by`` (more are still "impacted")
 
 _ANNOUNCEMENT_TYPES = ("info", "warning", "critical", "success")
 
@@ -160,6 +165,9 @@ class Limits(NamedTuple):
     announcement_title_bytes: int
     announcement_text_bytes: int
     service_list_items: int              # full only
+    maintenance_update_items: int = 0    # full only
+    maintenance_update_bytes: int = 0    # full only
+    impacted_by_items: int = 0           # full only
 
 
 COMPACT = Limits(
@@ -180,7 +188,9 @@ FULL = Limits(
     maintenance_services_bytes=FULL_MAINTENANCE_SERVICES_BYTES,
     maintenance_description_bytes=FULL_MAINTENANCE_DESCRIPTION_BYTES,
     announcement_items=FULL_ANNOUNCEMENT_ITEMS, announcement_title_bytes=FULL_ANNOUNCEMENT_TITLE_BYTES,
-    announcement_text_bytes=FULL_ANNOUNCEMENT_TEXT_BYTES, service_list_items=FULL_SERVICE_LIST_ITEMS)
+    announcement_text_bytes=FULL_ANNOUNCEMENT_TEXT_BYTES, service_list_items=FULL_SERVICE_LIST_ITEMS,
+    maintenance_update_items=FULL_MAINTENANCE_UPDATE_ITEMS,
+    maintenance_update_bytes=FULL_MAINTENANCE_UPDATE_BYTES, impacted_by_items=FULL_IMPACTED_BY_ITEMS)
 
 
 def limits_for(full):
@@ -279,10 +289,24 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
-def services_section(services, include_ok=False, limits=COMPACT):
+def parse_impact(raw):
+    """True only for ``impact=1`` (like ``jellyfin=1``): anything else is the answer that was
+    sent before the parameter existed."""
+    return raw is not None and raw.strip() == "1"
+
+
+def services_section(services, include_ok=False, limits=COMPACT, with_impact=False):
     """Counts for every status, plus the worst few services that aren't operational
     (or, with ``include_ok``, every service, worst first, up to ALL_SERVICE_ITEMS). ``limits``
     (``FULL`` for ``detail=full``) sets those caps and the length of a name.
+
+    ``with_impact`` (``impact=1``) adds one section-level field, ``"imp": [indices]``: the 0-based
+    positions in ``items`` of the listed services that depend, directly or not, on one in
+    maintenance - display only, their ``status`` is what it was. Absent when none is impacted. One
+    field, not a marker per item, so the worst case (40 listed services) is about 118 bytes
+    instead of 320 and the compact ceilings hold. A ``detail=full`` item
+    that is impacted also carries ``impacted_by`` (the in-maintenance names, or ``[]`` when the
+    service doesn't publish its dependencies), with or without ``impact=1``.
 
     A service flagged ``ignore_in_overall_status`` is left out of both, exactly as
     ``compute_overall_status()`` leaves it out of the headline: this is the headline's
@@ -300,6 +324,7 @@ def services_section(services, include_ok=False, limits=COMPACT):
     section.update(counts)
     cap = limits.all_service_items if include_ok else limits.service_items
     items = []
+    impacted_at = []
     for s in listed[:cap]:
         item = {"name": text(s.get("name"), limits.service_name_bytes), "status": s["status"]}
         # With include_ok, how long the last check took to answer, for the services whose tag a
@@ -308,8 +333,18 @@ def services_section(services, include_ok=False, limits=COMPACT):
         ms = _number(s.get("response_ms"))
         if include_ok and ms is not None and ms >= 0 and s["status"] in ("operational", "slow"):
             item["ms"] = int(ms)
+        if s.get("impacted_by_maintenance"):
+            impacted_at.append(len(items))
+            if limits.full:
+                # Names are infrastructure detail: only from a service that publishes its
+                # dependencies, the same opt-in as the public card.
+                item["impacted_by"] = service_name_list(
+                    [{"name": n} for n in (s.get("impacted_by") or ())[:limits.impacted_by_items]], limits
+                ) if s.get("show_dependencies_public") else []
         items.append(item)
     section["items"] = items
+    if with_impact and impacted_at:
+        section["imp"] = impacted_at
     return section
 
 
@@ -364,6 +399,15 @@ def maintenance_section(windows, limits=COMPACT):
         if limits.full:
             item["service_names"] = service_name_list(w.get("services"), limits)
             item["description"] = text(w.get("description"), limits.maintenance_description_bytes)
+            if w.get("target_label"):
+                item["target"] = text(w["target_label"], limits.maintenance_title_bytes)
+            if w.get("extended"):
+                item["extended"] = True
+                item["original_ends"] = iso_utc(w.get("original_ends_at"))
+            item["updates"] = [
+                {"at": iso_utc(u.get("created_at")),
+                 "message": text(u.get("message"), limits.maintenance_update_bytes)}
+                for u in (w.get("updates") or ())[:limits.maintenance_update_items]]
         items.append(item)
     return {"active": len(active), "upcoming": len(upcoming), "items": items}
 
@@ -469,7 +513,7 @@ def jellyfin_section(activity):
 def build_summary(sections, *, now, site, overall, services=(), open_incident_count=0,
                   incidents=(), maintenance=(), announcements=(), resources=None,
                   all_services=False, all_resources=False, jellyfin=None,
-                  with_jellyfin=False, vms=None, detail_full=False):
+                  with_jellyfin=False, vms=None, detail_full=False, with_impact=False):
     """The response body as a dict. Only the requested sections are present; the
     header (version, server time, site name, overall status) always is - it costs
     nothing and a device needs the server's clock to age the timestamps it is given
@@ -494,7 +538,8 @@ def build_summary(sections, *, now, site, overall, services=(), open_incident_co
         # whichever sections it switched on.
         summary["jellyfin"] = jellyfin_section(jellyfin)
     if "services" in sections:
-        summary["services"] = services_section(services, include_ok=all_services, limits=limits)
+        summary["services"] = services_section(services, include_ok=all_services, limits=limits,
+                                               with_impact=with_impact)
     if "incidents" in sections:
         summary["incidents"] = incidents_section(open_incident_count, incidents, limits)
     if "maintenance" in sections:
@@ -586,7 +631,8 @@ def example_full_summary():
         services=[
             {"name": "Jellyfin", "status": "operational", "response_ms": 41},
             {"name": "Radarr", "status": "slow", "response_ms": 1850},
-            {"name": "Sonarr", "status": "degraded"},
+            {"name": "Sonarr", "status": "degraded", "impacted_by_maintenance": True,
+             "impacted_by": ["Radarr"], "show_dependencies_public": 1},
             {"name": "Nextcloud (family photos and documents)", "status": "down"},
             {"name": "Seerr", "status": "operational", "response_ms": 87},
         ],
@@ -607,6 +653,10 @@ def example_full_summary():
             covering({"title": "Router firmware", "applied": 1,
                       "description": "Updating to the latest firmware; the network may drop for a "
                                      "few minutes.",
+                      "target_label": "VM: Network", "extended": True,
+                      "original_ends_at": "2026-10-06T12:00",
+                      "updates": [{"created_at": "2026-10-06T11:45:00+00:00",
+                                   "message": "The new firmware is installed; checking the Wi-Fi."}],
                       "starts_at": "2026-10-06T11:30", "ends_at": "2026-10-06T12:30"}, "Seerr"),
         ],
         announcements=[{"title": "Movie night",

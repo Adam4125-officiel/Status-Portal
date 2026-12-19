@@ -614,7 +614,7 @@ def build_status_data(include):
             state = (f"in progress, ends {_when(w['ends_at'])}" if w["applied"]
                      else f"{_when(w['starts_at'], 'f')} → {_when(w['ends_at'], 't')} · {_when(w['starts_at'])}")
             sections.append((f"🛠 {'Maintenance' if w['applied'] else 'Upcoming maintenance'}",
-                             [f"**{_escape_md(w['title'])}** · {w['service_names']}", state], False))
+                             [f"**{_escape_md(w['title'])}** · {w['service_names'] or w.get('target_label') or ''}", state], False))
 
     if include.get("announcements"):
         for a in db.list_active_announcements(limit=3):

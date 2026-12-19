@@ -15,6 +15,9 @@
           <span class="led {{ status_css[s.status] }}"></span>{{ status_label[s.status] }}
           {% if s.ignore_in_overall_status %}<span class="service-card__ignored" title="This service doesn't affect the overall status banner above">excluded from overall</span>{% endif %}
         </div>
+        {% if s.impacted_by_maintenance %}
+        <div class="service-card__impact" title="A service this one depends on is in maintenance. Its own status is unchanged.">⚠ {% if s.impacted_by %}May be disrupted: maintenance on {{ s.impacted_by|join(', ') }}{% else %}May be disrupted by maintenance{% endif %}</div>
+        {% endif %}
         {% if s.retrying %}
         <div class="service-card__note" title="A health check just failed and is being retried before this is reported as down">⏳ retrying…</div>
         {% elif s.in_grace_period %}

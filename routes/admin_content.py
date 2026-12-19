@@ -2,7 +2,9 @@
 incidents, maintenance windows, the info page, problem reports, and the admin
 search box. See routes/__init__.py for how this module attaches to the app."""
 import platform
+import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 
 from flask import flash, redirect, render_template, request, url_for
 
@@ -12,8 +14,9 @@ import discord_bot
 import health
 import monitoring
 import notifications
+import recurring_maintenance
 import user_notify
-from app import _service_defaults, app, login_required
+from app import _safe_next_url, _service_defaults, app, login_required
 
 
 @app.route("/admin/reports")
@@ -470,11 +473,178 @@ def admin_incident_add_update(iid):
 
 
 # ---- Maintenance windows ----
+def _maintenance_machines(services, current=None):
+    """The machines the maintenance form's "Target machine" select offers: the host,
+    and each VM name some service is mapped to (services.run_target), as
+    {"value": "host" | "vm:<name>", "label": ...}. Built from the services themselves,
+    never from the live VM snapshot: a VM that is off (so not detected) still has
+    services on it. `current` is the window's own target, kept in the list even when
+    nothing maps to it any more, so editing the window doesn't silently drop it."""
+    vm_names = set()
+    for s in services:
+        run_target = (s.get("run_target") or "").strip()
+        if run_target.startswith("vm:") and run_target[3:]:
+            vm_names.add(run_target[3:])
+    if current and current.startswith("vm:") and current[3:]:
+        vm_names.add(current[3:])
+    # The admin panel may name the host; nothing public does (db.maintenance_target_label).
+    machines = [{"value": "host", "label": f"Host ({platform.node()})"}]
+    for name in sorted(vm_names, key=lambda n: (n.lower(), n)):
+        machines.append({"value": f"vm:{name}", "label": f"VM: {name}"})
+    return machines
+
+
+def _maintenance_service_groups(services):
+    """The service checklist, grouped by the machine each service runs on (its
+    run_target): "Host", then "VM: <name>" sorted, then "Not mapped". Empty groups are
+    left out. Worked out from the services already loaded - no query of its own."""
+    host, vms, unmapped = [], {}, []
+    for s in services:
+        run_target = (s.get("run_target") or "").strip()
+        if run_target == "host":
+            host.append(s)
+        elif run_target.startswith("vm:") and run_target[3:]:
+            vms.setdefault(run_target[3:], []).append(s)
+        else:
+            unmapped.append(s)
+    groups = [{"label": "Host", "services": host}] if host else []
+    groups += [{"label": f"VM: {name}", "services": vms[name]}
+               for name in sorted(vms, key=lambda n: (n.lower(), n))]
+    if unmapped:
+        groups.append({"label": "Not mapped", "services": unmapped})
+    return groups
+
+
+def _render_maintenance_form(services, window=None):
+    return render_template("admin_maintenance_form.html", services=services, window=window,
+                           service_groups=_maintenance_service_groups(services),
+                           machines=_maintenance_machines(services, window["target"] if window else None),
+                           active="maintenance")
+
+
+def _maintenance_form_data(window_locked=False):
+    """The submitted form as the plain dict db.create/update_maintenance_window() take.
+    An unticked include_vms checkbox submits nothing, so it is spelled out here. For a
+    window that has ended the machine is locked (its select is disabled, and a disabled
+    field submits nothing), so 'target' is left out entirely = leave it alone."""
+    data = request.form.to_dict()
+    if window_locked:
+        data.pop("target", None)
+        data.pop("include_vms", None)
+    else:
+        data["include_vms"] = "1" if request.form.get("include_vms") else "0"
+    return data
+
+
 @app.route("/admin/maintenance")
 @login_required
 def admin_maintenance():
     windows = db.list_maintenance_windows()
-    return render_template("admin_maintenance.html", windows=windows, active="maintenance")
+    schedules = db.list_maintenance_schedules()
+    for schedule in schedules:
+        nxt = recurring_maintenance.next_occurrence(schedule)
+        schedule["next_start"] = nxt.strftime("%Y-%m-%d %H:%M") if nxt else None
+    return render_template("admin_maintenance.html", windows=windows, schedules=schedules,
+                           active="maintenance")
+
+
+# ---- Recurring maintenance (schedules) ----
+def _render_schedule_form(schedule=None):
+    services = db.list_services()
+    return render_template("admin_maintenance_schedule_form.html", schedule=schedule, services=services,
+                           service_groups=_maintenance_service_groups(services),
+                           machines=_maintenance_machines(services, schedule["target"] if schedule else None),
+                           weekday_names=db.WEEKDAY_NAMES, active="maintenance")
+
+
+def _schedule_form_data():
+    """The schedule form as the dict db.create/update_maintenance_schedule() take: the ticked
+    weekday boxes as one list, and the unticked include_vms checkbox spelled out."""
+    data = request.form.to_dict()
+    data["weekdays"] = request.form.getlist("weekday")
+    data["include_vms"] = "1" if request.form.get("include_vms") else "0"
+    data["enabled"] = "1" if request.form.get("enabled") else "0"
+    return data
+
+
+def _save_schedule(sid=None):
+    """Shared by the new and edit routes. Returns the schedule id, or None after flashing why
+    it could not be saved. Saving makes the coming windows straight away rather than waiting
+    for the task."""
+    service_ids = request.form.getlist("service_id")
+    target, error = db.clean_maintenance_target(request.form.get("target"))
+    if error or not (service_ids or target):
+        flash(error or "Check at least one service, or pick a target machine.", "error")
+        return None
+    try:
+        if sid is None:
+            sid = db.create_maintenance_schedule(_schedule_form_data(), service_ids)
+        else:
+            db.update_maintenance_schedule(sid, _schedule_form_data(), service_ids)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return None
+    created, unresolved = recurring_maintenance.rematerialise_schedule(sid)
+    flash(f"Recurring maintenance saved: {created} window(s) scheduled for the next "
+          f"{recurring_maintenance.HORIZON_DAYS} days.", "success")
+    return sid
+
+
+@app.route("/admin/maintenance/schedules/new", methods=["GET", "POST"])
+@login_required
+def admin_maintenance_schedule_new():
+    if request.method == "POST":
+        if _save_schedule() is not None:
+            return redirect(url_for("admin_maintenance"))
+    return _render_schedule_form()
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/edit", methods=["GET", "POST"])
+@login_required
+def admin_maintenance_schedule_edit(sid):
+    schedule = db.get_maintenance_schedule(sid)
+    if not schedule:
+        flash("Recurring maintenance not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    if request.method == "POST":
+        if _save_schedule(sid) is not None:
+            return redirect(url_for("admin_maintenance"))
+    return _render_schedule_form(schedule)
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/toggle", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_toggle(sid):
+    """On/off. Off removes the windows it made that have not started (nothing is going to
+    happen); on makes them again."""
+    if not db.get_maintenance_schedule(sid):
+        flash("Recurring maintenance not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    enabled = request.form.get("enabled") == "1"
+    db.set_maintenance_schedule_enabled(sid, enabled)
+    recurring_maintenance.rematerialise_schedule(sid)
+    flash("Recurring maintenance switched on." if enabled else "Recurring maintenance switched off.",
+          "success")
+    return redirect(url_for("admin_maintenance"))
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/skip", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_skip(sid):
+    skipped = recurring_maintenance.skip_next(sid)
+    if skipped:
+        flash(f"Skipped the occurrence on {skipped.replace('T', ' ')} UTC.", "success")
+    else:
+        flash("There is no upcoming occurrence to skip.", "error")
+    return redirect(url_for("admin_maintenance"))
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/delete", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_delete(sid):
+    db.delete_maintenance_schedule(sid)
+    flash("Recurring maintenance removed. Windows that already started stay in the history.", "success")
+    return redirect(url_for("admin_maintenance"))
 
 
 @app.route("/admin/maintenance/new", methods=["GET", "POST"])
@@ -483,10 +653,15 @@ def admin_maintenance_new():
     services = db.list_services()
     if request.method == "POST":
         service_ids = request.form.getlist("service_id")
-        if not service_ids:
-            flash("Check at least one service.", "error")
-            return render_template("admin_maintenance_form.html", services=services, active="maintenance")
-        db.create_maintenance_window(request.form, service_ids)
+        target, error = db.clean_maintenance_target(request.form.get("target"))
+        if error or not (service_ids or target):
+            flash(error or "Check at least one service, or pick a target machine.", "error")
+            return _render_maintenance_form(services)
+        try:
+            db.create_maintenance_window(_maintenance_form_data(), service_ids)
+        except ValueError as exc:  # a machine nothing is mapped to, and no service ticked
+            flash(str(exc), "error")
+            return _render_maintenance_form(services)
         # Applies immediately rather than waiting for the next health-check cycle (up
         # to PORTAL_CHECK_INTERVAL_SECONDS later) - matters most for a window whose
         # start time is already in the past (e.g. "this has actually been going on
@@ -495,7 +670,43 @@ def admin_maintenance_new():
         health._process_maintenance_and_notify()
         flash("Maintenance window scheduled.", "success")
         return redirect(url_for("admin_maintenance"))
-    return render_template("admin_maintenance_form.html", services=services, active="maintenance")
+    return _render_maintenance_form(services)
+
+
+@app.route("/admin/maintenance/quick", methods=["POST"])
+@login_required
+def admin_maintenance_quick():
+    """"Maintenance now" in one click, from a VM row on /admin/resources or a service
+    row on /admin/services: a window titled "Maintenance" that starts now and lasts
+    `minutes` (default 60), for `target` (host / vm:<name>) or one `service_id`. It goes
+    through exactly what the new-window route does, so it is applied and announced at
+    once, and "Nothing runs on ..." comes back as a flash like there."""
+    back = _safe_next_url(request.form.get("next")) or url_for("admin_maintenance")
+    target, error = db.clean_maintenance_target(request.form.get("target"))
+    service_id = (request.form.get("service_id") or "").strip()
+    if error or not (target or service_id.isdigit()):
+        flash(error or "Pick a machine or a service to put in maintenance.", "error")
+        return redirect(back)
+    minutes = db.clean_extend_minutes(request.form.get("minutes"))
+    now = datetime.now(timezone.utc)
+    data = {
+        "title": "Maintenance",
+        "starts_at": now.isoformat(),
+        "ends_at": (now + timedelta(minutes=minutes)).isoformat(),
+        "target": target or "",
+        "include_vms": "0" if request.form.get("include_vms") == "0" else "1",
+    }
+    try:
+        db.create_maintenance_window(data, [service_id] if service_id.isdigit() and not target else [])
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
+    except sqlite3.IntegrityError:  # a service id that doesn't exist (deleted since the page loaded)
+        flash("That service no longer exists.", "error")
+        return redirect(back)
+    health._process_maintenance_and_notify()
+    flash(f"Maintenance started for {minutes} minutes.", "success")
+    return redirect(back)
 
 
 @app.route("/admin/maintenance/<int:mid>/edit", methods=["GET", "POST"])
@@ -507,19 +718,70 @@ def admin_maintenance_edit(mid):
         flash("Maintenance window not found.", "error")
         return redirect(url_for("admin_maintenance"))
     if request.method == "POST":
-        # Once a window is already applied, its service selector is disabled
-        # client-side (see admin_maintenance_form.html) - a disabled <select> submits
-        # nothing at all, so pass service_ids=None (leave associated services alone)
-        # rather than reading an empty list and wiping every association.
-        service_ids = request.form.getlist("service_id") if not window["applied"] else None
-        if service_ids is not None and not service_ids:
-            flash("Check at least one service.", "error")
-            return render_template("admin_maintenance_form.html", services=services, window=window, active="maintenance")
-        db.update_maintenance_window(mid, request.form, service_ids)
+        # A window that has ended is history: its service selector and machine select are
+        # disabled client-side (see admin_maintenance_form.html) - a disabled field
+        # submits nothing at all, so pass service_ids=None (leave associated services
+        # alone) and no target rather than reading an empty list and wiping every
+        # association. One that is scheduled or in progress is fully editable: coverage
+        # is read from the window, so a change takes effect at once and sends no
+        # notification of its own (use a progress update for that).
+        locked = bool(window["ended"])
+        service_ids = request.form.getlist("service_id") if not locked else None
+        if not locked:
+            target, error = db.clean_maintenance_target(request.form.get("target"))
+            if error or not (service_ids or target):
+                flash(error or "Check at least one service, or pick a target machine.", "error")
+                return _render_maintenance_form(services, window)
+        try:
+            db.update_maintenance_window(mid, _maintenance_form_data(locked), service_ids)
+        except ValueError as exc:
+            flash(str(exc), "error")
+            return _render_maintenance_form(services, window)
         health._process_maintenance_and_notify()
         flash("Maintenance window updated.", "success")
         return redirect(url_for("admin_maintenance"))
-    return render_template("admin_maintenance_form.html", services=services, window=window, active="maintenance")
+    return _render_maintenance_form(services, window)
+
+
+@app.route("/admin/maintenance/<int:mid>/updates", methods=["POST"])
+@login_required
+def admin_maintenance_add_update(mid):
+    """A progress note on a window that hasn't ended: shown under it on the public page,
+    and announced (admin channels + opted-in visitors) unless "notify" is unticked."""
+    window = db.get_maintenance_window(mid)
+    if not window:
+        flash("Maintenance window not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    message = request.form.get("message", "").strip()
+    if window["ended"]:
+        flash("This maintenance window has ended; it can't take updates any more.", "error")
+    elif not message:
+        flash("Write the update first.", "error")
+    else:
+        db.create_maintenance_update(mid, message)
+        if request.form.get("notify"):
+            health.notify_maintenance_progress(window, "Maintenance update", message)
+        flash("Update posted.", "success")
+    return redirect(url_for("admin_maintenance_edit", mid=mid))
+
+
+@app.route("/admin/maintenance/<int:mid>/extend", methods=["POST"])
+@login_required
+def admin_maintenance_extend(mid):
+    """Pushes the end of a window in progress later: `minutes` is a preset button's value
+    or the custom box (clamped to 1..a week). One notification per extension."""
+    back = _safe_next_url(request.form.get("next")) or url_for("admin_maintenance")
+    minutes = db.clean_extend_minutes(request.form.get("minutes") or request.form.get("custom_minutes"))
+    try:
+        window = db.extend_maintenance_window(mid, minutes)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
+    ends = window["ends_at"][:16].replace("T", " ")
+    health.notify_maintenance_progress(window, "Maintenance extended",
+                                       f"now expected to end at {ends} UTC.")
+    flash(f"Maintenance extended by {minutes} min, now until {ends} UTC.", "success")
+    return redirect(back)
 
 
 @app.route("/admin/maintenance/<int:mid>/delete", methods=["POST"])

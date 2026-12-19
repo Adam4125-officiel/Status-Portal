@@ -95,3 +95,30 @@
   way, only the enabled-checkbox/schedule-kind/interval-or-daily/Save form collapses.
   The "Always-on background loops" section is deliberately left always-expanded -
   informational/read-only, nothing to collapse away from.
+- **Recurring maintenance is a task, `recurring_maintenance` (every 6 hours), that
+  *materialises* schedules into ordinary windows.** A schedule (`maintenance_schedules`:
+  weekdays `"0,6"` Monday = 0, a UTC `HH:MM`, a duration, optional services and machine
+  target) is only a template. `recurring_maintenance.materialise_schedule()` makes a normal
+  `maintenance_windows` row for every occurrence starting in the next 7 days, stamped with
+  `schedule_id`; from then on the health loop applies and ends it, notifications, extending,
+  progress updates and hand edits all just work, and nothing else knows schedules exist.
+  - **Idempotent by the database, not by care.** `idx_maintenance_windows_schedule` is a
+    unique partial index on `(schedule_id, starts_at)` and `create_maintenance_window(...,
+    schedule_id=)` is an `INSERT OR IGNORE` (returns `None` on a duplicate), so a restart or
+    two overlapping runs make nothing twice. `starts_at` is always `YYYY-MM-DDTHH:MM`, which
+    is also what keeps that key stable.
+  - **The task never calls `health._process_maintenance_and_notify()`.** The health loop
+    applies windows every cycle, and two threads applying the same window could announce it
+    twice. Saving a schedule in the admin does its own materialising, in the request.
+  - **Skip** records `(schedule_id, starts_at)` in `maintenance_schedule_skips` and deletes
+    that occurrence's window if it has not started; the materialiser honours the table, so a
+    skipped occurrence is never made again. "Next" is the first upcoming occurrence not
+    already skipped, so skipping twice skips two. Old skips are pruned.
+  - **Editing or switching off** deletes the schedule's windows that are not applied and
+    makes them again from the new definition (`rematerialise_schedule`); applied and ended
+    windows are history and are never touched, and deleting a schedule does the same
+    (`windows.schedule_id` has no foreign key on purpose).
+  - **Times are UTC and do not follow daylight saving**; the form says so. An occurrence
+    whose machine has nothing mapped to it (and names no service) is counted as
+    unresolved in the task's message, not made - a window must cover something.
+
