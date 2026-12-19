@@ -121,6 +121,7 @@ have bitten someone on exactly that change.
 | Calling something "done" | *`docs/claude/testing-and-workflow.md`: Testing/verification habits* — pytest alone has missed real bugs repeatedly |
 | A rule you half-remember | `tests/test_conventions.py` — the checkable ones are enforced there, with the reasoning in each docstring |
 | A new recurring background job | *`docs/claude/scheduler.md`: Scheduled tasks* → register it, don't write another loop |
+| Recurring maintenance, or a window's machine target | *`docs/claude/conventions.md`: Conventions* → coverage is `_WINDOW_COVERAGE_SQL` only; *`docs/claude/scheduler.md`* → windows are materialised ahead, unique on `(schedule_id, starts_at)` |
 | A new admin page, or moving one in the nav | *`docs/claude/admin-panel.md`: Admin panel navigation* → pick a group, keep the route, three labels must agree |
 | Anything reading or exposing the log files | *`docs/claude/logging.md`: Reading the logs from the admin panel* → the name whitelist, and why every read is bounded |
 | A script that submits a form itself | *`docs/claude/admin-panel.md`: Keeping your place when a form submits* → `requestSubmit()`, never `submit()` |

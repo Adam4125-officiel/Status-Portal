@@ -2888,3 +2888,7 @@ dependents (portal, `/api/status`, device API `impact=1` / `detail=full`).
 - **Not verified:** real Hyper-V VM detection (mock only); the recurring task firing on its
   own schedule over days and across a DST change; Skip/Edit/Delete of a schedule clicked in
   a browser; the dark theme of the new pill by eye.
+- **Owner's verification (2026-12-19):** 2.2.0-rc.1 on the real install, Status-ESP
+  1.3.0-rc.1 on the SmallTV and Jelly Portal 0.2.0-rc.1 on the real Jellyfin all tested
+  end to end by the owner and declared stable the same day; promoted to 2.2.0 / 1.3.0 /
+  0.2.0.
