@@ -18,9 +18,17 @@ cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/..}" 2>/dev/null || exit 0
 # Not the portal repo (or the file is gone): do nothing at all rather than guess.
 [ -f tests/test_conventions.py ] || exit 0
 
-output=$(python -m pytest tests/test_conventions.py -q 2>&1) && exit 0
+# Prefer the project's own venv (that's where pytest lives); a bare `python` doesn't
+# exist on every machine, and failing to find one must not read as a convention failure.
+py=""
+for candidate in .venv/bin/python python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then py=$candidate; break; fi
+done
+[ -n "$py" ] || exit 0
 
-python3 - "$output" "$input" <<'PY'
+output=$("$py" -m pytest tests/test_conventions.py -q 2>&1) && exit 0
+
+"$py" - "$output" "$input" <<'PY'
 import json
 import sys
 

@@ -1,4 +1,6 @@
+import atexit
 import os
+import shutil
 import tempfile
 import threading
 
@@ -15,7 +17,11 @@ os.environ.setdefault("PORTAL_SECRET_KEY", "test-suite-secret-key")
 
 import db  # noqa: E402
 
-db.DB_PATH = os.path.join(tempfile.mkdtemp(prefix="status-portal-tests-"), "stray.db")
+_STRAY_DIR = tempfile.mkdtemp(prefix="status-portal-tests-")
+db.DB_PATH = os.path.join(_STRAY_DIR, "stray.db")
+# Removed when the run ends: every run used to leave one of these behind in the temp
+# directory, forever. ignore_errors because a late daemon thread may still hold it.
+atexit.register(shutil.rmtree, _STRAY_DIR, ignore_errors=True)
 
 import admin_search as admin_search_module  # noqa: E402
 import app as app_module  # noqa: E402
