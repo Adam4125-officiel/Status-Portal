@@ -224,6 +224,30 @@ def _service_list_phrase(names):
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def maintenance_where(window):
+    """Where a maintenance window is happening, as the notifications word it:
+    "VM: Media (Sonarr, Radarr)" for a window on a machine, "Sonarr, Radarr" without
+    one. `window` is a db window dict (services / target_label attached)."""
+    names = ", ".join(s["name"] for s in window.get("services", []))
+    label = window.get("target_label")
+    if label:
+        return f"{label} ({names})" if names else label
+    return names
+
+
+def notify_maintenance_progress(window, headline, body):
+    """One notification (admin channels + opted-in visitors) about a window that is
+    already running: a progress note or an extension. `headline` is "Maintenance
+    update" / "Maintenance extended"; a window on a machine reads "... on VM: Media
+    (...)", exactly as in the started/ended wording. Called from request handlers:
+    notify_async() backgrounds the send and the visitors' copy only queues."""
+    where = maintenance_where(window)
+    subject = f"{headline} on {where}" if window.get("target_label") else f"{headline}: {where}"
+    message = f"{window['title']}: {body}"
+    notifications.notify_async(subject, message, kind="maintenance")
+    user_notify.notify_service_subscribers("maintenance", subject, message)
+
+
 def _process_maintenance_and_notify():
     """Also called directly from routes/admin_content.py's admin_maintenance_new()/admin_maintenance_edit()
     (a request handler), not just from the health-check loop below - db.process_

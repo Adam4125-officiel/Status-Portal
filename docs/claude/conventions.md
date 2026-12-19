@@ -151,6 +151,15 @@
     doesn't cascade the whole window away. The `init_db()` multi-service backfill skips
     windows with a target, or every start would turn the placeholder into a named
     service.
+  - **A window is editable until it has ended** (services, machine, times). The edit
+    route passes `service_ids`/`target` unless `ended`; only an ended window is locked
+    (disabled fields submit nothing, so `None` = leave alone). An edit sends no
+    notification: coverage is read-time, there are no mid-window events. Telling people
+    is a *progress update* (`maintenance_updates`, `POST /admin/maintenance/<id>/updates`,
+    attached as `window["updates"]` newest first by the same grouped call that attaches
+    the services - never a query per window), notified through
+    `health.notify_maintenance_progress()` with the started/ended wording. Anything
+    else that announces something about a running window uses that one function.
   - A window with a target is never auto-ended for covering nothing at its start;
     `process_maintenance_windows()` emits one event with `"service": None` for it
     (start or end), and `health._process_maintenance_and_notify()` handles that. Events

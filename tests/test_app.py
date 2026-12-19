@@ -2207,25 +2207,26 @@ def test_admin_maintenance_edit_route(client):
     assert {s["id"] for s in window["services"]} == {s1, s2}
 
 
-def test_admin_maintenance_edit_keeps_services_once_applied(client):
-    """Once a window is applied (currently forcing maintenance), its service
-    selector is disabled client-side and submits nothing - the route must treat a
-    missing service_id list as "leave services alone", not "clear them"."""
+def test_admin_maintenance_edit_keeps_services_once_ended(client):
+    """A window that has ended is history: its service selector is disabled client-side
+    and submits nothing - the route must treat a missing service_id list as "leave
+    services alone", not "clear them". (One in progress is editable: see
+    tests/test_maintenance_machine.py.)"""
     client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
     sid = db.list_services()[0]["id"]
 
     client.post("/admin/maintenance/new", data={
-        "service_id": sid, "title": "Ongoing", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "service_id": sid, "title": "Done", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
     })
     mid = db.list_maintenance_windows()[0]["id"]
-    assert db.get_maintenance_window(mid)["applied"] == 1
+    assert db.get_maintenance_window(mid)["ended"] == 1
 
     resp = client.post(f"/admin/maintenance/{mid}/edit", data={
-        "title": "Ongoing (renamed)", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "title": "Done (renamed)", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
     })
     assert resp.status_code == 302
     window = db.get_maintenance_window(mid)
-    assert window["title"] == "Ongoing (renamed)"
+    assert window["title"] == "Done (renamed)"
     assert [s["id"] for s in window["services"]] == [sid]
 
 

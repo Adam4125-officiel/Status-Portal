@@ -567,15 +567,53 @@ def test_editing_to_nothing_flashes_and_changes_nothing(admin, machines):
     assert db.get_maintenance_window(mid)["title"] == "Work"
 
 
-def test_a_running_window_keeps_its_machine_and_services(admin, machines):
+def test_a_running_window_can_change_its_machine_and_services(admin, machines):
     mid = _in_progress(target="vm:Media")
+    db.process_maintenance_windows()
+    html = admin.get(f"/admin/maintenance/{mid}/edit").data.decode()
+    assert '<select id="target" name="target" >' in html or '<select id="target" name="target">' in html
+    assert "disabled" not in html.split('name="target"')[1].split(">")[0]
+
+    resp = admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Renamed", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "target": "vm:Other", "service_id": str(machines["loose"])})
+    assert resp.status_code == 302
+    window = db.get_maintenance_window(mid)
+    assert window["title"] == "Renamed" and window["target"] == "vm:Other"
+    assert window["service_names"] == "Other, Loose"
+    assert db.get_service(machines["loose"])["in_maintenance"]
+    assert not db.get_service(machines["sonarr"])["in_maintenance"]
+
+
+def test_editing_a_running_window_sends_no_notification(admin, machines, sent):
+    mid = _in_progress(target="vm:Media")
+    db.process_maintenance_windows()
+    sent["admin"].clear(), sent["users"].clear()
+    admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Renamed", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "target": "vm:Other"})
+    assert sent == {"admin": [], "users": []}
+
+
+def test_a_running_window_cannot_be_edited_to_cover_nothing(admin, machines):
+    mid = _in_progress(target="vm:Media")
+    db.process_maintenance_windows()
+    resp = admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Renamed", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "target": "vm:Empty"})
+    assert resp.status_code == 200 and b"Nothing runs on VM: Empty yet" in resp.data
+    assert db.get_maintenance_window(mid)["target"] == "vm:Media"
+
+
+def test_an_ended_window_keeps_its_machine_and_services(admin, machines):
+    mid = _window("vm:Media", starts_at="2000-01-01T00:00", ends_at="2000-01-02T00:00")
     db.process_maintenance_windows()
     html = admin.get(f"/admin/maintenance/{mid}/edit").data.decode()
     assert '<select id="target" name="target" disabled>' in html
 
     # A disabled select submits nothing, and even a forged one is ignored.
     resp = admin.post(f"/admin/maintenance/{mid}/edit", data={
-        "title": "Renamed", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "title": "Renamed", "starts_at": "2000-01-01T00:00", "ends_at": "2000-01-02T00:00",
         "target": "host"})
     assert resp.status_code == 302
     window = db.get_maintenance_window(mid)

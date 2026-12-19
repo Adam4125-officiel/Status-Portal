@@ -497,13 +497,13 @@ def _render_maintenance_form(services, window=None):
                            active="maintenance")
 
 
-def _maintenance_form_data(window_applied=False):
+def _maintenance_form_data(window_locked=False):
     """The submitted form as the plain dict db.create/update_maintenance_window() take.
     An unticked include_vms checkbox submits nothing, so it is spelled out here. For a
-    window already in progress the machine is locked (its select is disabled, and a
-    disabled field submits nothing), so 'target' is left out entirely = leave it alone."""
+    window that has ended the machine is locked (its select is disabled, and a disabled
+    field submits nothing), so 'target' is left out entirely = leave it alone."""
     data = request.form.to_dict()
-    if window_applied:
+    if window_locked:
         data.pop("target", None)
         data.pop("include_vms", None)
     else:
@@ -553,20 +553,22 @@ def admin_maintenance_edit(mid):
         flash("Maintenance window not found.", "error")
         return redirect(url_for("admin_maintenance"))
     if request.method == "POST":
-        # Once a window is already applied, its service selector and machine select are
+        # A window that has ended is history: its service selector and machine select are
         # disabled client-side (see admin_maintenance_form.html) - a disabled field
         # submits nothing at all, so pass service_ids=None (leave associated services
         # alone) and no target rather than reading an empty list and wiping every
-        # association.
-        applied = bool(window["applied"])
-        service_ids = request.form.getlist("service_id") if not applied else None
-        if not applied:
+        # association. One that is scheduled or in progress is fully editable: coverage
+        # is read from the window, so a change takes effect at once and sends no
+        # notification of its own (use a progress update for that).
+        locked = bool(window["ended"])
+        service_ids = request.form.getlist("service_id") if not locked else None
+        if not locked:
             target, error = db.clean_maintenance_target(request.form.get("target"))
             if error or not (service_ids or target):
                 flash(error or "Check at least one service, or pick a target machine.", "error")
                 return _render_maintenance_form(services, window)
         try:
-            db.update_maintenance_window(mid, _maintenance_form_data(applied), service_ids)
+            db.update_maintenance_window(mid, _maintenance_form_data(locked), service_ids)
         except ValueError as exc:
             flash(str(exc), "error")
             return _render_maintenance_form(services, window)
@@ -574,6 +576,28 @@ def admin_maintenance_edit(mid):
         flash("Maintenance window updated.", "success")
         return redirect(url_for("admin_maintenance"))
     return _render_maintenance_form(services, window)
+
+
+@app.route("/admin/maintenance/<int:mid>/updates", methods=["POST"])
+@login_required
+def admin_maintenance_add_update(mid):
+    """A progress note on a window that hasn't ended: shown under it on the public page,
+    and announced (admin channels + opted-in visitors) unless "notify" is unticked."""
+    window = db.get_maintenance_window(mid)
+    if not window:
+        flash("Maintenance window not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    message = request.form.get("message", "").strip()
+    if window["ended"]:
+        flash("This maintenance window has ended; it can't take updates any more.", "error")
+    elif not message:
+        flash("Write the update first.", "error")
+    else:
+        db.create_maintenance_update(mid, message)
+        if request.form.get("notify"):
+            health.notify_maintenance_progress(window, "Maintenance update", message)
+        flash("Update posted.", "success")
+    return redirect(url_for("admin_maintenance_edit", mid=mid))
 
 
 @app.route("/admin/maintenance/<int:mid>/delete", methods=["POST"])

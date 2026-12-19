@@ -654,6 +654,18 @@ def init_db():
         )
     """)
 
+    # Progress notes posted on a maintenance window while it runs (the incident
+    # timeline's counterpart). Shown under the window on the public page, newest first.
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS maintenance_updates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            window_id INTEGER NOT NULL,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (window_id) REFERENCES maintenance_windows (id) ON DELETE CASCADE
+        )
+    """)
+
     # Same idea for incidents - incidents.service_id stays as the "primary" service
     # (used by RSS/auto-incident/anything that only ever expects one), this table
     # holds the full set for an admin-created incident spanning multiple services.
@@ -1004,6 +1016,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_incident_services_service ON incident_services (service_id)",
         "CREATE INDEX IF NOT EXISTS idx_mw_services_window ON maintenance_window_services (window_id)",
         "CREATE INDEX IF NOT EXISTS idx_mw_services_service ON maintenance_window_services (service_id)",
+        "CREATE INDEX IF NOT EXISTS idx_maintenance_updates_window ON maintenance_updates (window_id)",
         "CREATE INDEX IF NOT EXISTS idx_service_dependencies_service ON service_dependencies (service_id)",
         # What a machine-targeted maintenance window joins on, on every public page load.
         "CREATE INDEX IF NOT EXISTS idx_services_run_target ON services (run_target)",
@@ -2237,11 +2250,19 @@ def _attach_window_services(windows):
     services / service_names (what it covers right now: the named services plus the
     machine's, see _WINDOW_COVERAGE_SQL), explicit_service_ids (only the named ones -
     the admin form needs to tell a ticked box from a machine-covered service) and
-    target_label."""
+    target_label, and updates (the progress notes, newest first - one more grouped query)."""
     conn = get_db()
-    coverage = _window_coverage(conn, [w["id"] for w in windows]) if windows else {}
+    window_ids = [w["id"] for w in windows]
+    coverage = _window_coverage(conn, window_ids) if windows else {}
+    updates = {wid: [] for wid in window_ids}
+    if windows:
+        for r in conn.execute(f"""
+                SELECT * FROM maintenance_updates WHERE window_id IN ({','.join('?' * len(window_ids))})
+                ORDER BY window_id, created_at DESC, id DESC""", window_ids).fetchall():
+            updates[r["window_id"]].append(dict(r))
     conn.close()
     for w in windows:
+        w["updates"] = updates[w["id"]]
         covered = coverage.get(w["id"], [])
         w["services"] = [{"id": s["id"], "name": s["name"]} for s in covered]
         w["service_names"] = ", ".join(s["name"] for s in w["services"])
@@ -2404,6 +2425,15 @@ def update_maintenance_window(mid, data, service_ids=None):
         conn.commit()
     finally:
         conn.close()
+
+
+def create_maintenance_update(window_id, message):
+    """Posts a progress note on a maintenance window (see maintenance_updates)."""
+    conn = get_db()
+    conn.execute("INSERT INTO maintenance_updates (window_id, message, created_at) VALUES (?, ?, ?)",
+                 (window_id, message, now_iso()))
+    conn.commit()
+    conn.close()
 
 
 def delete_maintenance_window(mid):

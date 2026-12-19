@@ -11,20 +11,20 @@
     <label id="service_id_label">Service(s)</label>
     {# Only the services the admin ticked; the ones covered through the machine are not boxes. #}
     {% set selected_ids = window.explicit_service_ids if window else [] %}
-    {% set locked = window and window.applied %}
+    {% set locked = window and window.ended %}
     <div class="checkbox-list" role="group" aria-labelledby="service_id_label">
       {% for s in services %}
       <label class="field-check">
         <input type="checkbox" name="service_id" value="{{ s.id }}"
                {{ 'checked' if s.id in selected_ids }}
-               {{ 'disabled' if window and window.applied }}>
+               {{ 'disabled' if locked }}>
         {{ s.name }}
       </label>
       {% endfor %}
     </div>
     <div class="field-hint">
       Check as many as apply — the window applies to every service you select, plus whatever runs on the target machine below.
-      {% if locked %}This window is already active, so its services and machine can't be changed here anymore (only the title/description/times below).{% endif %}
+      {% if locked %}This window has ended, so its services and machine can't be changed here anymore (only the title/description/times below).{% elif window and window.applied %}This window is in progress: changing its services or machine takes effect at once, and sends no notification. Post a progress update below to tell people.{% endif %}
     </div>
   </div>
   <div class="field">
@@ -79,5 +79,47 @@
     <a href="{{ url_for('admin_maintenance') }}" class="btn secondary">Cancel</a>
   </div>
 </form>
+
+{% if window %}
+<div class="admin-header" style="margin-top: 36px;">
+  <h1 style="font-size: 16px;">Progress updates</h1>
+</div>
+{% if not window.ended %}
+{# A separate form from the one above: forms never nest. #}
+<form method="POST" action="{{ url_for('admin_maintenance_add_update', mid=window.id) }}" class="form-panel" style="margin-bottom: 16px;">
+  <div class="field">
+    <label for="update_message">Post an update</label>
+    <textarea id="update_message" name="message" placeholder="What's the latest on this?" required></textarea>
+    {{ md_tools('update_message', 'maintenance', ('page',)) }}
+  </div>
+  <div class="field">
+    <label class="field-check">
+      <input type="checkbox" name="notify" value="1" checked>
+      Also notify (admin channels and visitors who follow maintenance)
+    </label>
+    <div class="field-hint">Shown under the window on the public page either way.</div>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn">Post update</button>
+  </div>
+</form>
+{% endif %}
+{% if window.updates %}
+<div class="form-panel">
+  {% for u in window.updates %}
+  <div class="incident">
+    <div class="incident__body">
+      <div class="incident__head">
+        <span class="incident__time">{{ u.created_at[:16].replace('T', ' ') }} UTC</span>
+      </div>
+      <div class="incident__desc">{{ u.message|richtext }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">No updates posted yet.</div>
+{% endif %}
+{% endif %}
 <script src="{{ asset_url('js/admin_maintenance_form.js') }}"></script>
 {% endblock %}
