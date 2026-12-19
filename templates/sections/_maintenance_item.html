@@ -3,7 +3,7 @@
     <div class="incident__head">
       <span class="incident__title">{{ w.service_names or w.target_label }} — {{ w.title }}</span>
       {% if history %}<span class="badge resolved">Ended</span>
-      {% elif w.applied %}<span class="badge investigating">In progress</span>{% if w.extended %} <span class="badge monitoring">Extended</span>{% endif %}
+      {% elif w.applied %}<span class="incident__badges"><span class="badge investigating">In progress</span>{% if w.extended %} <span class="badge monitoring">Extended</span>{% endif %}</span>
       {% else %}<span class="badge monitoring">Scheduled</span>{% endif %}
     </div>
     {% if w.target_label %}<div class="incident__desc">Maintenance on {{ w.target_label }}</div>{% endif %}
