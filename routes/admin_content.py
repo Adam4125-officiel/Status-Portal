@@ -470,6 +470,33 @@ def admin_incident_add_update(iid):
 
 
 # ---- Maintenance windows ----
+def _maintenance_devices(services):
+    """The machines the maintenance form offers as a shortcut, each with the ids of
+    the services mapped to it (services.run_target). Built from the services
+    themselves, never from the live VM snapshot: a machine nothing is mapped to has
+    nothing to select, and a VM that is off (so not detected) still has services on
+    it. The form only uses this to tick checkboxes - the window still stores plain
+    service ids, so everything downstream is unchanged."""
+    host_ids, vm_ids = [], {}
+    for s in services:
+        target = (s.get("run_target") or "").strip()
+        if target == "host":
+            host_ids.append(s["id"])
+        elif target.startswith("vm:") and target[3:]:
+            vm_ids.setdefault(target[3:], []).append(s["id"])
+    devices = []
+    if host_ids:
+        devices.append({"label": f"Host ({platform.node()})", "service_ids": host_ids})
+    for name in sorted(vm_ids, key=str.lower):
+        devices.append({"label": f"VM: {name}", "service_ids": vm_ids[name]})
+    return devices
+
+
+def _render_maintenance_form(services, window=None):
+    return render_template("admin_maintenance_form.html", services=services, window=window,
+                           devices=_maintenance_devices(services), active="maintenance")
+
+
 @app.route("/admin/maintenance")
 @login_required
 def admin_maintenance():
@@ -485,7 +512,7 @@ def admin_maintenance_new():
         service_ids = request.form.getlist("service_id")
         if not service_ids:
             flash("Check at least one service.", "error")
-            return render_template("admin_maintenance_form.html", services=services, active="maintenance")
+            return _render_maintenance_form(services)
         db.create_maintenance_window(request.form, service_ids)
         # Applies immediately rather than waiting for the next health-check cycle (up
         # to PORTAL_CHECK_INTERVAL_SECONDS later) - matters most for a window whose
@@ -495,7 +522,7 @@ def admin_maintenance_new():
         health._process_maintenance_and_notify()
         flash("Maintenance window scheduled.", "success")
         return redirect(url_for("admin_maintenance"))
-    return render_template("admin_maintenance_form.html", services=services, active="maintenance")
+    return _render_maintenance_form(services)
 
 
 @app.route("/admin/maintenance/<int:mid>/edit", methods=["GET", "POST"])
@@ -514,12 +541,12 @@ def admin_maintenance_edit(mid):
         service_ids = request.form.getlist("service_id") if not window["applied"] else None
         if service_ids is not None and not service_ids:
             flash("Check at least one service.", "error")
-            return render_template("admin_maintenance_form.html", services=services, window=window, active="maintenance")
+            return _render_maintenance_form(services, window)
         db.update_maintenance_window(mid, request.form, service_ids)
         health._process_maintenance_and_notify()
         flash("Maintenance window updated.", "success")
         return redirect(url_for("admin_maintenance"))
-    return render_template("admin_maintenance_form.html", services=services, window=window, active="maintenance")
+    return _render_maintenance_form(services, window)
 
 
 @app.route("/admin/maintenance/<int:mid>/delete", methods=["POST"])

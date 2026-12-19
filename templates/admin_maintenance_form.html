@@ -10,6 +10,15 @@
   <div class="field">
     <label id="service_id_label">Service(s)</label>
     {% set selected_ids = window.services|map(attribute='id')|list if window else [] %}
+    {% if devices and not (window and window.applied) %}
+    <div class="device-picker" role="group" aria-label="Select every service on a machine">
+      <span class="device-picker-label">Whole machine:</span>
+      {% for d in devices %}
+      <button type="button" class="btn secondary device-pick" aria-pressed="false"
+              data-service-ids="{{ d.service_ids|join(',') }}">{{ d.label }} <span class="device-pick-count">{{ d.service_ids|length }}</span></button>
+      {% endfor %}
+    </div>
+    {% endif %}
     <div class="checkbox-list" role="group" aria-labelledby="service_id_label">
       {% for s in services %}
       <label class="field-check">
@@ -22,6 +31,7 @@
     </div>
     <div class="field-hint">
       Check as many as apply — the window applies to every service you select.
+      {% if devices and not (window and window.applied) %}A machine button ticks every service whose "Runs on" is that machine (click again to untick them); you can still adjust the list by hand afterwards. Services with no "Runs on" set aren't part of any machine.{% endif %}
       {% if window and window.applied %}This window is already active, so its services can't be changed here anymore (only the title/description/times below).{% endif %}
     </div>
   </div>

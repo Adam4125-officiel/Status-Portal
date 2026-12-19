@@ -1,6 +1,7 @@
 import io
 import os
 from datetime import datetime, timedelta, timezone
+import platform
 import re
 import sqlite3
 import tempfile
@@ -2160,6 +2161,35 @@ def test_admin_maintenance_edit_form_preselects_only_its_own_services(client):
 
     resp = client.get(f"/admin/maintenance/{mid}/edit")
     assert _checked_service_checkbox_values(resp.data.decode()) == {s1}
+
+
+def test_admin_maintenance_form_offers_each_mapped_machine_with_its_services(client):
+    """The "Whole machine" shortcut: one button per host/VM that has services mapped
+    to it (services.run_target), carrying exactly those services' ids. Built from the
+    services, not the live VM snapshot, so it works in this sandbox (no Hyper-V)."""
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    for svc in db.list_services():
+        db.update_service(svc["id"], {**svc, "run_target": ""})
+    a = db.get_service(db.create_service({"name": "Jellyfin", "run_target": "vm:Media"}))
+    b = db.get_service(db.create_service({"name": "Sonarr", "run_target": "vm:Media"}))
+    c = db.get_service(db.create_service({"name": "SMB", "run_target": "host"}))
+
+    html = client.get("/admin/maintenance/new").data.decode()
+    buttons = dict((label.strip(), ids) for ids, label in re.findall(
+        r'data-service-ids="([\d,]*)">([^<]*)<span', html))
+    assert buttons[f"Host ({platform.node()})"] == str(c["id"])
+    assert sorted(buttons["VM: Media"].split(",")) == sorted([str(a["id"]), str(b["id"])])
+    assert len(buttons) == 2
+    # A shortcut only - nothing is ticked until the admin clicks.
+    assert _checked_service_checkbox_values(html) == set()
+
+
+def test_admin_maintenance_form_has_no_machine_buttons_when_nothing_is_mapped(client):
+    client.post("/admin/login", data={"password": "testpass1234", "confirm": "testpass1234"})
+    for svc in db.list_services():
+        db.update_service(svc["id"], {**svc, "run_target": ""})
+    html = client.get("/admin/maintenance/new").data.decode()
+    assert "device-pick" not in html
 
 
 def test_admin_maintenance_new_rejects_zero_services(client):
