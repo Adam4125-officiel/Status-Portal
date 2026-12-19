@@ -160,6 +160,13 @@
     the services - never a query per window), notified through
     `health.notify_maintenance_progress()` with the started/ended wording. Anything
     else that announces something about a running window uses that one function.
+  - **Extending** (`db.extend_maintenance_window()`, `POST /admin/maintenance/<id>/extend`,
+    also an edit that moves `ends_at` later) is only for a window in progress.
+    `original_ends_at` is written once, the first time, and never again; `extended` is
+    derived (`original_ends_at` set and `ends_at` later), never stored. The new
+    `ends_at` keeps the old one's string format (the form's `YYYY-MM-DDTHH:MM`, or full
+    ISO) because every comparison with "now" is a string comparison. One notification
+    per extension, through `notify_maintenance_progress()`; the edit form sends none.
   - A window with a target is never auto-ended for covering nothing at its start;
     `process_maintenance_windows()` emits one event with `"service": None` for it
     (start or end), and `health._process_maintenance_and_notify()` handles that. Events

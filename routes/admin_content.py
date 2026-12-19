@@ -13,7 +13,7 @@ import health
 import monitoring
 import notifications
 import user_notify
-from app import _service_defaults, app, login_required
+from app import _safe_next_url, _service_defaults, app, login_required
 
 
 @app.route("/admin/reports")
@@ -598,6 +598,25 @@ def admin_maintenance_add_update(mid):
             health.notify_maintenance_progress(window, "Maintenance update", message)
         flash("Update posted.", "success")
     return redirect(url_for("admin_maintenance_edit", mid=mid))
+
+
+@app.route("/admin/maintenance/<int:mid>/extend", methods=["POST"])
+@login_required
+def admin_maintenance_extend(mid):
+    """Pushes the end of a window in progress later: `minutes` is a preset button's value
+    or the custom box (clamped to 1..a week). One notification per extension."""
+    back = _safe_next_url(request.form.get("next")) or url_for("admin_maintenance")
+    minutes = db.clean_extend_minutes(request.form.get("minutes") or request.form.get("custom_minutes"))
+    try:
+        window = db.extend_maintenance_window(mid, minutes)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
+    ends = window["ends_at"][:16].replace("T", " ")
+    health.notify_maintenance_progress(window, "Maintenance extended",
+                                       f"now expected to end at {ends} UTC.")
+    flash(f"Maintenance extended by {minutes} min, now until {ends} UTC.", "success")
+    return redirect(back)
 
 
 @app.route("/admin/maintenance/<int:mid>/delete", methods=["POST"])

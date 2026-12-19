@@ -868,6 +868,9 @@ def init_db():
     # real - see create_maintenance_window().
     _ensure_column(conn, "maintenance_windows", "target", "TEXT DEFAULT NULL")
     _ensure_column(conn, "maintenance_windows", "include_vms", "INTEGER NOT NULL DEFAULT 1")
+    # What ends_at was when a window in progress was first extended (see
+    # extend_maintenance_window); NULL until then, never overwritten after.
+    _ensure_column(conn, "maintenance_windows", "original_ends_at", "TEXT DEFAULT NULL")
     # Both off by default - run_target/dependencies started admin-only, these are an
     # explicit per-service opt-in to also show them on the public card.
     _ensure_column(conn, "services", "show_run_target_public", "INTEGER NOT NULL DEFAULT 0")
@@ -2268,6 +2271,8 @@ def _attach_window_services(windows):
         w["service_names"] = ", ".join(s["name"] for s in w["services"])
         w["explicit_service_ids"] = [s["id"] for s in covered if s["explicit"]]
         w["target_label"] = maintenance_target_label(w.get("target"), w.get("include_vms", 1))
+        # Derived, not stored: it was extended iff it now ends later than it first did.
+        w["extended"] = bool(w.get("original_ends_at") and w["ends_at"] > w["original_ends_at"])
     return windows
 
 
@@ -2380,6 +2385,51 @@ def create_maintenance_window(data, service_ids=None):
     return new_id
 
 
+def _note_extension(conn, window, new_ends_at):
+    """Remembers what ends_at was the first time a window in progress is moved later,
+    whether by the extend route or the edit form. Written once, never overwritten, so
+    "originally until" stays what it was however many times it is extended."""
+    if (window["applied"] and not window["ended"] and window["original_ends_at"] is None
+            and new_ends_at > window["ends_at"]):
+        conn.execute("UPDATE maintenance_windows SET original_ends_at=? WHERE id=?",
+                     (window["ends_at"], window["id"]))
+
+
+MAX_EXTEND_MINUTES = 10080  # a week
+
+
+def clean_extend_minutes(raw, default=60):
+    """The minutes an extension adds: whole minutes, clamped to 1..MAX_EXTEND_MINUTES.
+    Anything that isn't a number is `default`."""
+    try:
+        minutes = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(MAX_EXTEND_MINUTES, minutes))
+
+
+def extend_maintenance_window(mid, minutes):
+    """Moves the end of a window in progress later by `minutes` and returns the window.
+    ValueError for one that isn't in progress (not started yet, ended, or gone): there
+    is nothing to extend, and a scheduled window is simply edited. The new ends_at keeps
+    the format the old one had, so the string comparisons everywhere else stay valid."""
+    minutes = clean_extend_minutes(minutes)
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT * FROM maintenance_windows WHERE id=?", (mid,)).fetchone()
+        if row is None or not row["applied"] or row["ended"]:
+            raise ValueError("Only a maintenance window in progress can be extended.")
+        old = row["ends_at"]
+        moved = datetime.fromisoformat(old) + timedelta(minutes=minutes)
+        new = moved.strftime("%Y-%m-%dT%H:%M") if len(old) <= 16 else moved.isoformat()
+        _note_extension(conn, row, new)
+        conn.execute("UPDATE maintenance_windows SET ends_at=? WHERE id=?", (new, mid))
+        conn.commit()
+    finally:
+        conn.close()
+    return get_maintenance_window(mid)
+
+
 def update_maintenance_window(mid, data, service_ids=None):
     """service_ids left as None means "leave the associated services alone" - the
     admin route only passes an explicit list before a window has started (see
@@ -2390,10 +2440,10 @@ def update_maintenance_window(mid, data, service_ids=None):
     _legacy_service_id()); ValueError, with nothing changed, when it would cover nothing."""
     conn = get_db()
     try:
-        current = conn.execute("SELECT target, include_vms FROM maintenance_windows WHERE id=?",
-                               (mid,)).fetchone()
+        current = conn.execute("SELECT * FROM maintenance_windows WHERE id=?", (mid,)).fetchone()
         if current is None:
             return
+        _note_extension(conn, current, data["ends_at"])
         if service_ids is None and "target" not in data:
             # Only the text and times: nothing about what it covers changes, so there
             # is nothing to validate - a running machine window that has nothing mapped

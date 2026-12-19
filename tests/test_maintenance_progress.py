@@ -139,3 +139,145 @@ def test_the_public_page_query_count_does_not_grow_with_the_updates(client, mach
     for i in range(10):
         db.create_maintenance_update(_window("vm:Other", title=f"V{i}"), "y")
     assert _statements_for(client, "/", monkeypatch) == few
+
+# ---------------------------------------------------------------------------
+# Extending a window in progress (#10)
+# ---------------------------------------------------------------------------
+def _ends(mid):
+    return db.get_maintenance_window(mid)["ends_at"]
+
+
+def test_extending_keeps_the_stored_format_and_remembers_the_original_end(machines):
+    mid = _running(machines, target="vm:Media")
+    first = _ends(mid)
+    window = db.extend_maintenance_window(mid, 30)
+    assert datetime.fromisoformat(window["ends_at"]) == datetime.fromisoformat(first) + timedelta(minutes=30)
+    assert window["original_ends_at"] == first and window["extended"] is True
+    again = db.extend_maintenance_window(mid, 60)
+    assert again["original_ends_at"] == first  # never overwritten
+    assert datetime.fromisoformat(again["ends_at"]) == datetime.fromisoformat(first) + timedelta(minutes=90)
+
+
+def test_a_form_style_end_stays_a_form_style_end(machines):
+    mid = _window("vm:Media", starts_at="2000-01-01T00:00", ends_at="2099-01-01T00:00")
+    db.process_maintenance_windows()
+    assert db.extend_maintenance_window(mid, 90)["ends_at"] == "2099-01-01T01:30"
+
+
+def test_extension_minutes_are_clamped(machines):
+    assert db.clean_extend_minutes("0") == 1
+    assert db.clean_extend_minutes("-5") == 1
+    assert db.clean_extend_minutes("99999999") == 10080
+    assert db.clean_extend_minutes("abc") == 60
+    assert db.clean_extend_minutes("45") == 45
+
+
+def test_only_a_window_in_progress_can_be_extended(machines):
+    scheduled = _window("vm:Media")
+    ended = _window("vm:Other", starts_at="2000-01-01T00:00", ends_at="2000-01-02T00:00")
+    db.process_maintenance_windows()
+    for mid in (scheduled, ended, 99999):
+        with pytest.raises(ValueError):
+            db.extend_maintenance_window(mid, 30)
+    assert db.get_maintenance_window(scheduled)["original_ends_at"] is None
+
+
+def test_a_window_that_was_never_extended_is_not_extended(machines):
+    mid = _running(machines, target="vm:Media")
+    window = db.get_maintenance_window(mid)
+    assert window["original_ends_at"] is None and window["extended"] is False
+
+
+def test_moving_the_end_later_in_the_edit_form_counts_as_an_extension(admin, machines):
+    mid = _running(machines, target="vm:Media")
+    first = _ends(mid)
+    admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Work", "starts_at": "2000-01-01T00:00", "ends_at": "2099-01-01T00:00",
+        "target": "vm:Media"})
+    window = db.get_maintenance_window(mid)
+    assert window["original_ends_at"] == first and window["extended"]
+
+    # Moving it earlier again, or editing only the title, doesn't undo or redo it.
+    admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Work", "starts_at": "2000-01-01T00:00", "ends_at": "2098-01-01T00:00",
+        "target": "vm:Media"})
+    window = db.get_maintenance_window(mid)
+    assert window["original_ends_at"] == first and window["extended"]
+
+
+def test_editing_a_scheduled_window_never_marks_it_extended(admin, machines):
+    mid = _window("vm:Media")
+    admin.post(f"/admin/maintenance/{mid}/edit", data={
+        "title": "Work", "starts_at": "2099-01-01T00:00", "ends_at": "2099-06-01T00:00",
+        "target": "vm:Media"})
+    window = db.get_maintenance_window(mid)
+    assert window["original_ends_at"] is None and not window["extended"]
+
+
+def test_the_extend_route_extends_and_notifies_once(admin, machines, sent):
+    mid = _running(machines, target="vm:Media", title="Disk swap")
+    resp = admin.post(f"/admin/maintenance/{mid}/extend", data={"minutes": "30"})
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/admin/maintenance")
+    ends = db.get_maintenance_window(mid)["ends_at"][:16].replace("T", " ")
+    assert sent["admin"] == [("Maintenance extended on VM: Media (Sonarr, Radarr)",
+                              f"Disk swap: now expected to end at {ends} UTC.")]
+    assert len(sent["users"]) == 1 and sent["users"][0][0] == "maintenance"
+
+
+def test_the_extend_route_takes_a_custom_number_and_clamps_it(admin, machines, sent):
+    mid = _running(machines, service_ids=[machines["loose"]])
+    first = datetime.fromisoformat(_ends(mid))
+    admin.post(f"/admin/maintenance/{mid}/extend", data={"custom_minutes": "99999999"})
+    assert datetime.fromisoformat(_ends(mid)) == first + timedelta(minutes=10080)
+    assert sent["admin"][0][0] == "Maintenance extended: Loose"
+
+
+def test_the_extend_route_refuses_a_window_not_in_progress(admin, machines, sent):
+    mid = _window("vm:Media")
+    resp = admin.post(f"/admin/maintenance/{mid}/extend", data={"minutes": "30"})
+    assert resp.status_code == 302
+    assert db.get_maintenance_window(mid)["original_ends_at"] is None
+    assert sent == {"admin": [], "users": []}
+
+
+def test_the_extend_route_only_redirects_to_a_local_path(admin, machines):
+    mid = _running(machines, target="vm:Media")
+    resp = admin.post(f"/admin/maintenance/{mid}/extend", data={"minutes": "30", "next": "//evil.example/"})
+    assert resp.headers["Location"].endswith("/admin/maintenance")
+    resp = admin.post(f"/admin/maintenance/{mid}/extend",
+                      data={"minutes": "30", "next": f"/admin/maintenance/{mid}/edit"})
+    assert resp.headers["Location"].endswith(f"/admin/maintenance/{mid}/edit")
+
+
+def test_the_extend_route_needs_a_login(client, machines):
+    mid = _running(machines, target="vm:Media")
+    first = _ends(mid)
+    client.post(f"/admin/maintenance/{mid}/extend", data={"minutes": "30"})
+    assert _ends(mid) == first
+
+
+def test_extend_buttons_show_only_on_windows_in_progress(admin, machines):
+    running = _running(machines, target="vm:Media")
+    scheduled = _window("vm:Other")
+    page = admin.get("/admin/maintenance").data.decode()
+    assert page.count('class="extend-controls"') == 1
+    assert f"/admin/maintenance/{running}/extend" in page and f"/admin/maintenance/{scheduled}/extend" not in page
+    assert "extend-controls" in admin.get(f"/admin/maintenance/{running}/edit").data.decode()
+    assert "extend-controls" not in admin.get(f"/admin/maintenance/{scheduled}/edit").data.decode()
+
+
+def test_the_public_page_flags_an_extended_window(client, machines):
+    mid = _running(machines, target="vm:Media")
+    html = client.get("/").data.decode()
+    assert "Extended" not in html and "originally until" not in html
+    db.extend_maintenance_window(mid, 30)
+    html = client.get("/").data.decode()
+    assert '<span class="badge monitoring">Extended</span>' in html
+    assert "originally until" in html
+
+
+def test_api_status_publishes_the_extension(client, machines):
+    mid = _running(machines, target="vm:Media")
+    db.extend_maintenance_window(mid, 30)
+    window = json.loads(client.get("/api/status").data)["maintenance_windows"][0]
+    assert window["extended"] is True and window["original_ends_at"]

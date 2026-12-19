@@ -1,5 +1,6 @@
 {% extends "admin_base.html" %}
 {% from "_md_tools.html" import md_tools %}
+{% from "_maintenance_extend.html" import extend_controls %}
 {% block title %}{{ 'Edit' if window else 'Schedule' }} maintenance — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -79,6 +80,14 @@
     <a href="{{ url_for('admin_maintenance') }}" class="btn secondary">Cancel</a>
   </div>
 </form>
+
+{% if window and window.applied and not window.ended %}
+<div class="admin-header" style="margin-top: 36px;">
+  <h1 style="font-size: 16px;">Extend</h1>
+</div>
+<p class="field-hint">Moves the end later and tells people the new time{% if window.extended %} (it was first due {{ window.original_ends_at[:16].replace('T', ' ') }} UTC){% endif %}.</p>
+{{ extend_controls(window, url_for('admin_maintenance_edit', mid=window.id)) }}
+{% endif %}
 
 {% if window %}
 <div class="admin-header" style="margin-top: 36px;">

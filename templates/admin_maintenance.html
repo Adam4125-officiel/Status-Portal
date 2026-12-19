@@ -1,4 +1,5 @@
 {% extends "admin_base.html" %}
+{% from "_maintenance_extend.html" import extend_controls %}
 {% block title %}Maintenance windows — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -25,7 +26,8 @@
         <td>{{ w.ends_at[:16].replace('T', ' ') }}</td>
         <td>
           {% if w.ended %}<span class="badge resolved">Ended</span>
-          {% elif w.applied %}<span class="badge investigating">Active</span>
+          {% elif w.applied %}<span class="badge investigating">Active</span>{% if w.extended %} <span class="badge monitoring">Extended</span>{% endif %}
+          {{ extend_controls(w, url_for('admin_maintenance')) }}
           {% else %}<span class="badge monitoring">Scheduled</span>{% endif %}
         </td>
         <td class="actions">
