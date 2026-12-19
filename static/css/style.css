@@ -1198,6 +1198,11 @@ footer.foot {
 }
 .checkbox-list .field-check { padding: 4px 0; }
 .checkbox-list .field-check:has(input:disabled) { opacity: 0.55; }
+/* The machine headings in the maintenance form's service list, and the tag the script
+   adds to services the chosen target machine covers anyway. */
+.checkbox-list__heading { font-size: 12px; font-weight: 600; color: var(--text-faint); margin: 8px 0 2px; }
+.checkbox-list__heading:first-child { margin-top: 0; }
+.via-machine { font-size: 11px; color: var(--maint); margin-left: 6px; }
 /* "Include its VMs" on the maintenance form is hidden unless the host is the target;
    .field-check sets display, which would otherwise win over the hidden attribute. */
 .field-check[hidden] { display: none; }

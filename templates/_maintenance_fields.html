@@ -1,0 +1,38 @@
+{% set has_post_form = true %}{# imported by admin forms only, which carry the token #}
+{# The two field groups a maintenance window and a recurring schedule share: which
+   services, and which machine. static/js/admin_maintenance_form.js wires them up (ids
+   `target` / `include_vms_row` / `include_vms`, and the data-run-target on each label). #}
+
+{# groups: db-free list from routes.admin_content._maintenance_service_groups() -
+   [{"label": "Host" | "VM: <name>" | "Not mapped", "services": [...]}]. The headings
+   come from the services' run_target; no query. #}
+{% macro service_checklist(groups, selected_ids, locked) %}
+<div class="checkbox-list" role="group" aria-labelledby="service_id_label">
+  {% for g in groups %}
+  <div class="checkbox-list__heading">{{ g.label }}</div>
+  {% for s in g.services %}
+  <label class="field-check" data-run-target="{{ s.run_target or '' }}">
+    <input type="checkbox" name="service_id" value="{{ s.id }}"
+           {{ 'checked' if s.id in selected_ids }}
+           {{ 'disabled' if locked }}>
+    {{ s.name }}
+  </label>
+  {% endfor %}
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro machine_select(machines, target, include_vms, locked) %}
+<select id="target" name="target" {{ 'disabled' if locked }}>
+  <option value="">— none —</option>
+  {% for m in machines %}
+  <option value="{{ m.value }}" {{ 'selected' if target == m.value }}>{{ m.label }}</option>
+  {% endfor %}
+</select>
+<label class="field-check" id="include_vms_row" style="margin-top: 8px;">
+  <input type="checkbox" name="include_vms" value="1" id="include_vms"
+         {{ 'checked' if include_vms }}
+         {{ 'disabled' if locked }}>
+  Include its VMs
+</label>
+{% endmacro %}

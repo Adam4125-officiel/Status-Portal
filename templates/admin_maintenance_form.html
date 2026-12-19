@@ -1,6 +1,7 @@
 {% extends "admin_base.html" %}
 {% from "_md_tools.html" import md_tools %}
 {% from "_maintenance_extend.html" import extend_controls %}
+{% from "_maintenance_fields.html" import service_checklist, machine_select %}
 {% block title %}{{ 'Edit' if window else 'Schedule' }} maintenance — Admin{% endblock %}
 {% block admin_content %}
 <div class="admin-header">
@@ -13,16 +14,7 @@
     {# Only the services the admin ticked; the ones covered through the machine are not boxes. #}
     {% set selected_ids = window.explicit_service_ids if window else [] %}
     {% set locked = window and window.ended %}
-    <div class="checkbox-list" role="group" aria-labelledby="service_id_label">
-      {% for s in services %}
-      <label class="field-check">
-        <input type="checkbox" name="service_id" value="{{ s.id }}"
-               {{ 'checked' if s.id in selected_ids }}
-               {{ 'disabled' if locked }}>
-        {{ s.name }}
-      </label>
-      {% endfor %}
-    </div>
+    {{ service_checklist(service_groups, selected_ids, locked) }}
     <div class="field-hint">
       Check as many as apply — the window applies to every service you select, plus whatever runs on the target machine below.
       {% if locked %}This window has ended, so its services and machine can't be changed here anymore (only the title/description/times below).{% elif window and window.applied %}This window is in progress: changing its services or machine takes effect at once, and sends no notification. Post a progress update below to tell people.{% endif %}
@@ -30,18 +22,7 @@
   </div>
   <div class="field">
     <label for="target">Target machine (optional)</label>
-    <select id="target" name="target" {{ 'disabled' if locked }}>
-      <option value="">— none —</option>
-      {% for m in machines %}
-      <option value="{{ m.value }}" {{ 'selected' if window and window.target == m.value }}>{{ m.label }}</option>
-      {% endfor %}
-    </select>
-    <label class="field-check" id="include_vms_row" style="margin-top: 8px;">
-      <input type="checkbox" name="include_vms" value="1" id="include_vms"
-             {{ 'checked' if not window or window.include_vms }}
-             {{ 'disabled' if locked }}>
-      Include its VMs
-    </label>
+    {{ machine_select(machines, window.target if window else None, window.include_vms if window else true, locked) }}
     <div class="field-hint">
       Every service whose "Runs on" is this machine is covered while the window is in progress, including services mapped to it later. Services with no "Runs on" are never covered this way.
       {% if window and window.target %}

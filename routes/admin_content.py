@@ -491,8 +491,30 @@ def _maintenance_machines(services, current=None):
     return machines
 
 
+def _maintenance_service_groups(services):
+    """The service checklist, grouped by the machine each service runs on (its
+    run_target): "Host", then "VM: <name>" sorted, then "Not mapped". Empty groups are
+    left out. Worked out from the services already loaded - no query of its own."""
+    host, vms, unmapped = [], {}, []
+    for s in services:
+        run_target = (s.get("run_target") or "").strip()
+        if run_target == "host":
+            host.append(s)
+        elif run_target.startswith("vm:") and run_target[3:]:
+            vms.setdefault(run_target[3:], []).append(s)
+        else:
+            unmapped.append(s)
+    groups = [{"label": "Host", "services": host}] if host else []
+    groups += [{"label": f"VM: {name}", "services": vms[name]}
+               for name in sorted(vms, key=lambda n: (n.lower(), n))]
+    if unmapped:
+        groups.append({"label": "Not mapped", "services": unmapped})
+    return groups
+
+
 def _render_maintenance_form(services, window=None):
     return render_template("admin_maintenance_form.html", services=services, window=window,
+                           service_groups=_maintenance_service_groups(services),
                            machines=_maintenance_machines(services, window["target"] if window else None),
                            active="maintenance")
 

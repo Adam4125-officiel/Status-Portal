@@ -290,3 +290,34 @@ def test_the_form_has_the_four_duration_buttons(admin):
     html = admin.get("/admin/maintenance/new").data.decode()
     assert re.findall(r'data-duration-minutes="(\d+)"', html) == ["30", "60", "120", "240"]
     assert 'js/admin_maintenance_form.js' in html
+
+
+# ---------------------------------------------------------------------------
+# The service checklist is grouped by machine (#3)
+# ---------------------------------------------------------------------------
+def test_the_checklist_is_grouped_host_then_vms_then_not_mapped(admin, machines):
+    html = admin.get("/admin/maintenance/new").data.decode()
+    headings = re.findall(r'<div class="checkbox-list__heading">([^<]*)</div>', html)
+    assert headings == ["Host", "VM: Media", "VM: Other", "Not mapped"]
+    # every service is still exactly one checkbox, under its own heading
+    order = re.findall(r'(checkbox-list__heading">[^<]*<|data-run-target="[^"]*")', html)
+    assert [o for o in order if o.startswith("data-run-target")] == [
+        'data-run-target="host"', 'data-run-target="vm:Media"', 'data-run-target="vm:Media"',
+        'data-run-target="vm:Other"', 'data-run-target=""']
+    assert len(re.findall(r'name="service_id"', html)) == 5
+
+
+def test_a_group_with_nothing_in_it_has_no_heading(admin, machines):
+    for name in ("smb", "loose", "other"):
+        db.delete_service(machines[name])
+    headings = re.findall(r'<div class="checkbox-list__heading">([^<]*)</div>',
+                          admin.get("/admin/maintenance/new").data.decode())
+    assert headings == ["VM: Media"]
+
+
+def test_grouping_adds_no_query(machines):
+    """It works from the services the form already loaded."""
+    from routes.admin_content import _maintenance_service_groups
+    services = db.list_services()
+    groups = _maintenance_service_groups(services)
+    assert sum(len(g["services"]) for g in groups) == len(services)

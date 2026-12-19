@@ -51,10 +51,44 @@
   // target (the server ignores it then too).
   var targetSelect = document.getElementById('target');
   var includeRow = document.getElementById('include_vms_row');
+  var includeBox = document.getElementById('include_vms');
   function syncIncludeVms() {
     if (!targetSelect || !includeRow) return;
     includeRow.hidden = targetSelect.value !== 'host';
   }
-  if (targetSelect) targetSelect.addEventListener('change', syncIncludeVms);
-  syncIncludeVms();
+
+  // Tags the services the chosen machine covers anyway with "(via machine)". They stay
+  // clickable: ticking one is how you keep it covered if the machine is changed later.
+  // Mirrors db._machine_match_sql(): a VM covers its own run_target, the host covers
+  // 'host' and, with "Include its VMs", every 'vm:<name>'.
+  function covers(target, runTarget) {
+    if (!target || !runTarget) return false;
+    if (target === 'host') {
+      return runTarget === 'host' ||
+        (!!includeBox && includeBox.checked && runTarget.indexOf('vm:') === 0 && runTarget.length > 3);
+    }
+    return runTarget === target;
+  }
+  function syncViaMachine() {
+    var target = targetSelect ? targetSelect.value : '';
+    Array.prototype.forEach.call(document.querySelectorAll('[data-run-target]'), function (label) {
+      var tag = label.querySelector('.via-machine');
+      var covered = covers(target, label.getAttribute('data-run-target'));
+      if (covered && !tag) {
+        tag = document.createElement('span');
+        tag.className = 'via-machine';
+        tag.textContent = '(via machine)';
+        label.appendChild(tag);
+      } else if (!covered && tag) {
+        label.removeChild(tag);
+      }
+    });
+  }
+  function syncMachine() {
+    syncIncludeVms();
+    syncViaMachine();
+  }
+  if (targetSelect) targetSelect.addEventListener('change', syncMachine);
+  if (includeBox) includeBox.addEventListener('change', syncViaMachine);
+  syncMachine();
 })();
