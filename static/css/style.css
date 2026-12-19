@@ -1202,6 +1202,11 @@ footer.foot {
    .field-check sets display, which would otherwise win over the hidden attribute. */
 .field-check[hidden] { display: none; }
 
+/* "+30m / +1h / ..." under "Ends at" on the maintenance form: ends_at = starts_at + that. */
+.duration-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.duration-buttons__label { font-size: 12px; color: var(--text-faint); }
+.duration-buttons .btn { padding: 4px 9px; font-size: 12px; }
+
 /* "Extend" buttons for a maintenance window in progress (templates/_maintenance_extend.html). */
 .extend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .extend-controls form { display: inline-flex; gap: 4px; align-items: center; }

@@ -30,6 +30,23 @@
     });
   }
 
+  // "+30m / +1h / +2h / +4h": ends_at = starts_at + that. An empty start means "now" (UTC,
+  // like the Now button), and is filled in so the two fields stay consistent. The value
+  // is "YYYY-MM-DDTHH:MM" in UTC, so it is parsed as UTC explicitly.
+  Array.prototype.forEach.call(document.querySelectorAll('[data-duration-minutes]'), function (btn) {
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (!startsInput.value) startsInput.value = utcValue(0);
+      var start = new Date(startsInput.value + ':00Z');
+      if (isNaN(start.getTime())) {
+        start = new Date();
+        startsInput.value = utcValue(0);
+      }
+      var minutes = parseInt(btn.getAttribute('data-duration-minutes'), 10);
+      endsInput.value = new Date(start.getTime() + minutes * 60000).toISOString().slice(0, 16);
+    });
+  });
+
   // "Include its VMs" only means something for the host, so it is hidden for any other
   // target (the server ignores it then too).
   var targetSelect = document.getElementById('target');

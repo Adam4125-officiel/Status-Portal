@@ -73,6 +73,13 @@
       <input type="datetime-local" id="ends_at" name="ends_at" required style="flex: 1;" value="{{ window.ends_at[:16] if window else '' }}">
       <button type="button" id="ends_at_now" class="btn secondary" style="padding: 9px 12px;">Now</button>
     </div>
+    <div class="duration-buttons" role="group" aria-label="Set the end from the start">
+      <span class="duration-buttons__label">Duration:</span>
+      <button type="button" class="btn secondary" data-duration-minutes="30">+30m</button>
+      <button type="button" class="btn secondary" data-duration-minutes="60">+1h</button>
+      <button type="button" class="btn secondary" data-duration-minutes="120">+2h</button>
+      <button type="button" class="btn secondary" data-duration-minutes="240">+4h</button>
+    </div>
     <div class="field-hint">{{ 'Adjust as needed — ' if window else 'Both fields start pre-filled with the current UTC time — edit as needed. ' }}The server compares against UTC, not your browser's local time.</div>
   </div>
   <div class="form-actions">

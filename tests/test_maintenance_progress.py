@@ -281,3 +281,12 @@ def test_api_status_publishes_the_extension(client, machines):
     db.extend_maintenance_window(mid, 30)
     window = json.loads(client.get("/api/status").data)["maintenance_windows"][0]
     assert window["extended"] is True and window["original_ends_at"]
+
+
+# ---------------------------------------------------------------------------
+# Duration buttons (#5): the arithmetic is in static/js/admin_maintenance_form.js
+# ---------------------------------------------------------------------------
+def test_the_form_has_the_four_duration_buttons(admin):
+    html = admin.get("/admin/maintenance/new").data.decode()
+    assert re.findall(r'data-duration-minutes="(\d+)"', html) == ["30", "60", "120", "240"]
+    assert 'js/admin_maintenance_form.js' in html
