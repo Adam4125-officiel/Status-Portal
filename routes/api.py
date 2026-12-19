@@ -65,6 +65,10 @@ _API_SERVICE_KEYS = frozenset({
     # computed per request
     "links", "uptime", "in_grace_period", "retrying", "open_reports_count",
     "run_target_label", "dependency_names",
+    # impacted_by_maintenance: a dependency (transitively) is in maintenance; impacted_by:
+    # which ones, [] unless show_dependencies_public (see app._enrich_services). Display only -
+    # neither changes "status".
+    "impacted_by_maintenance", "impacted_by",
 })
 
 
@@ -309,7 +313,10 @@ def api_device_summary():
         # (no outbound call); it comes with any `sections`.
         with_jellyfin=with_jellyfin,
         jellyfin=integrations.get_cached_jellyfin_activity() if with_jellyfin else None,
-        detail_full=detail_full, **data)
+        detail_full=detail_full,
+        # `impact=1` marks the services that depend on one in maintenance ("imp": 1). Display
+        # only; a firmware that never sends it gets exactly the answer it always did.
+        with_impact=device_api.parse_impact(request.args.get("impact")), **data)
     response = Response(device_api.dumps(summary), mimetype="application/json")
     response.headers["Content-Type"] = "application/json; charset=utf-8"
     # A display polls this to learn what is true *now*.

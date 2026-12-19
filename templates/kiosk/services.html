@@ -24,6 +24,9 @@
           <div class="kiosk-tile__status">
             <span class="led {{ status_css[s.status] }}"></span>{{ status_label[s.status] }}
           </div>
+          {% if s.impacted_by_maintenance %}
+          <div class="kiosk-tile__impact">⚠ {% if s.impacted_by %}May be disrupted: maintenance on {{ s.impacted_by|join(', ') }}{% else %}May be disrupted by maintenance{% endif %}</div>
+          {% endif %}
           <div class="kiosk-tile__meta">
             {% if s.auto_check and s.last_checked %}
               {{ s.response_ms ~ ' ms' if s.response_ms is not none else 'no response' }}

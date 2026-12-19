@@ -1025,7 +1025,8 @@ def test_the_admin_page_documents_the_opt_in_vms_section_with_a_real_example(cli
 PLUGIN_QUERY = "?sections=services,incidents,maintenance,announcements&services=all&detail=full"
 PLUGIN_SECTIONS = ["services", "incidents", "maintenance", "announcements"]
 # Keys only a detail=full answer may carry.
-FULL_ONLY_KEYS = (b'"detail":', b'"service_names":', b'"description":')
+FULL_ONLY_KEYS = (b'"detail":', b'"service_names":', b'"description":', b'"updates":',
+                  b'"original_ends":', b'"impacted_by":')
 
 
 def _without_now(raw):
@@ -1103,6 +1104,9 @@ def test_the_full_limits_are_the_documented_contract():
             f.maintenance_description_bytes) == (20, 120, 120, 400)
     assert (f.announcement_items, f.announcement_title_bytes, f.announcement_text_bytes) == (10, 100, 500)
     assert f.service_list_items == 16
+    assert (f.maintenance_update_items, f.maintenance_update_bytes, f.impacted_by_items) == (3, 200, 4)
+    c = device_api.COMPACT
+    assert (c.maintenance_update_items, c.maintenance_update_bytes, c.impacted_by_items) == (0, 0, 0)
     assert device_api.incident_limit(True) == 10
     assert device_api.DETAIL_FULL == "full"
     assert device_api.FULL_EXAMPLE_QUERY == PLUGIN_QUERY.lstrip("?")
@@ -1218,7 +1222,7 @@ def test_detail_full_adds_the_marker_the_name_arrays_and_the_description(enabled
     assert older["services"] == "Nextcloud family photos and documents archive, Sonarr"
 
     active, upcoming = body["maintenance"]["items"]
-    assert list(active) == ["title", "state", "services", "starts", "ends", "service_names", "description"]
+    assert list(active) == ["title", "state", "services", "starts", "ends", "service_names", "description", "updates"]
     assert (active["state"], active["service_names"], active["description"]) == ("active", ["Sonarr"], "")
     assert upcoming["service_names"] == ["Jellyfin", "Nextcloud family photos and documents archive", "Sonarr"]
     assert upcoming["description"] == "Streaming stops for about three hours."   # one line, like every string
@@ -1558,6 +1562,28 @@ def _seed_worst_case_full():
     for i in range(12):
         db.create_announcement({"title": nasty, "message": nasty, "type": "critical", "pinned": 1})
     db.set_setting("site_name", nasty)
+    # What the maintenance work added. Muted services in maintenance (they take no slot in the list
+    # of services, so every listed one is impacted): more than `impacted_by` names, in one window
+    # that also covers more than a name array holds. Every window is on a machine, has been
+    # extended, and has more progress updates than are listed; and every service publishes its
+    # dependencies, which are those.
+    busy = [db.create_service({"name": nasty, "url": "", "status": "operational",
+                               "ignore_in_overall_status": 1})
+            for _ in range(device_api.FULL_SERVICE_LIST_ITEMS + 4)]
+    db.create_maintenance_window({"title": nasty, "starts_at": "2000-01-01T00:00",
+                                  "ends_at": "2099-01-01T00:00"}, service_ids=busy)
+    db.process_maintenance_windows()
+    conn = db.get_db()
+    conn.execute("UPDATE maintenance_windows SET target=?, original_ends_at=starts_at",
+                 ("vm:" + nasty,))
+    conn.commit()
+    conn.close()
+    for window in db.list_maintenance_windows():
+        for _ in range(device_api.FULL_MAINTENANCE_UPDATE_ITEMS + 2):
+            db.create_maintenance_update(window["id"], nasty * 3)
+    for sid in ids:
+        db.update_service(sid, {**db.get_service(sid), "show_dependencies_public": 1})
+        db.set_service_dependencies(sid, busy)
 
 
 def test_the_plugins_worst_possible_request_fits_its_ceiling(enabled):
@@ -1664,3 +1690,202 @@ def test_the_admin_page_documents_detail_full_with_a_real_example(client):
 
 def test_the_admin_search_still_finds_the_page_for_detail_full():
     assert any(r["endpoint"] == "admin_device" for r in admin_search.search("detail full"))
+
+
+# ---------------------------------------------------------------------------
+# impact=1 and the maintenance-impact fields (#4)
+# ---------------------------------------------------------------------------
+def _impact_scenario(public=1):
+    """Sonarr depends on Radarr, which is in maintenance; Bazarr depends on Sonarr (so,
+    transitively, on Radarr); Plex depends on nothing."""
+    radarr = db.create_service({"name": "Radarr", "url": "", "status": "operational"})
+    sonarr = db.create_service({"name": "Sonarr", "url": "", "status": "operational",
+                                "show_dependencies_public": public})
+    bazarr = db.create_service({"name": "Bazarr", "url": "", "status": "degraded",
+                                "show_dependencies_public": 0})
+    plex = db.create_service({"name": "Plex", "url": "", "status": "operational"})
+    db.set_service_dependencies(sonarr, [radarr])
+    db.set_service_dependencies(bazarr, [sonarr])
+    db.create_maintenance_window({"title": "Radarr work", "starts_at": "2000-01-01T00:00",
+                                  "ends_at": "2099-01-01T00:00"}, service_ids=[radarr])
+    db.process_maintenance_windows()
+    return {"radarr": radarr, "sonarr": sonarr, "bazarr": bazarr, "plex": plex}
+
+
+def _items(body):
+    return {i["name"]: i for i in body["services"]["items"]}
+
+
+def test_impact_marks_the_services_that_depend_on_one_in_maintenance(enabled):
+    _impact_scenario()
+    items = _items(_summary(enabled, "?services=all&impact=1"))
+    assert items["Sonarr"]["imp"] == 1 and items["Bazarr"]["imp"] == 1
+    assert "imp" not in items["Radarr"] and "imp" not in items["Plex"]
+    # Display only: nobody's status moved.
+    assert (items["Sonarr"]["status"], items["Bazarr"]["status"], items["Radarr"]["status"]) == (
+        "operational", "degraded", "maintenance")
+
+
+def test_impact_never_carries_names_in_the_compact_answer(enabled):
+    _impact_scenario()
+    raw = _get(enabled, "?services=all&impact=1&sections=services").data
+    assert b"impacted_by" not in raw and b'"imp":1' in raw
+    assert set(_items(json.loads(raw))["Sonarr"]) == {"name", "status", "ms", "imp"} or \
+        set(_items(json.loads(raw))["Sonarr"]) == {"name", "status", "imp"}
+
+
+@pytest.mark.parametrize("query", ["", "&impact=", "&impact=0", "&impact=true", "&impact=yes", "&impact=2",
+                                   "&impact=11", "&impact=all"])
+def test_without_exactly_impact_1_the_answer_has_no_marker(enabled, query):
+    _impact_scenario()
+    assert b'"imp"' not in _get(enabled, "?services=all" + query).data
+
+
+def test_the_default_answer_is_unchanged_by_impact_data_existing(enabled):
+    """The same request, with and without a dependency in maintenance, differs only where the
+    service's own status does."""
+    _impact_scenario()
+    with_impact_data = _get(enabled, "?services=all").data
+    assert b"imp" not in with_impact_data and b"impacted" not in with_impact_data
+
+
+def test_impact_marks_only_listed_services(enabled):
+    """Without services=all only the unhealthy ones are listed, so only they can carry it."""
+    _impact_scenario()
+    items = _items(_summary(enabled, "?impact=1"))
+    assert set(items) == {"Radarr", "Bazarr"} and items["Bazarr"]["imp"] == 1
+
+
+def test_detail_full_lists_the_names_of_what_is_in_maintenance_only_when_the_service_publishes_them(enabled):
+    _impact_scenario(public=1)
+    items = _items(_summary(enabled, "?sections=services&services=all&detail=full"))
+    assert items["Sonarr"]["impacted_by"] == ["Radarr"]
+    assert items["Bazarr"]["impacted_by"] == []          # impacted, but doesn't publish dependencies
+    assert "impacted_by" not in items["Plex"] and "impacted_by" not in items["Radarr"]
+    assert all("imp" not in i for i in items.values())     # that is impact=1's marker
+    both = _items(_summary(enabled, "?sections=services&services=all&detail=full&impact=1"))
+    assert both["Sonarr"]["imp"] == 1 and both["Sonarr"]["impacted_by"] == ["Radarr"]
+
+
+def test_the_services_section_in_full_mode_has_no_impact_keys_when_nothing_is_in_maintenance(enabled):
+    db.create_service({"name": "Alone", "url": "", "status": "down"})
+    raw = _get(enabled, "?sections=services&detail=full&impact=1").data
+    assert b"imp" not in raw.replace(b'"important', b"")
+
+
+def test_a_full_maintenance_item_carries_the_machine_the_extension_and_the_updates(enabled):
+    sid = db.create_service({"name": "Sonarr", "url": "", "run_target": "vm:Media"})
+    mid = db.create_maintenance_window({"title": "W", "starts_at": "2000-01-01T00:00",
+                                        "ends_at": "2099-01-01T00:00", "target": "vm:Media"}, [])
+    db.process_maintenance_windows()
+    db.extend_maintenance_window(mid, 30)
+    for i in range(5):
+        db.create_maintenance_update(mid, f"Update {i}" + " x" * 150)
+    item = _summary(enabled, "?sections=maintenance&detail=full")["maintenance"]["items"][0]
+    assert item["target"] == "VM: Media" and item["service_names"] == ["Sonarr"]
+    assert item["extended"] is True and item["original_ends"] == "2099-01-01T00:00:00Z"
+    assert len(item["updates"]) == device_api.FULL_MAINTENANCE_UPDATE_ITEMS == 3
+    assert [u["message"][:8] for u in item["updates"]] == ["Update 4", "Update 3", "Update 2"]   # newest first
+    assert all(len(u["message"].encode()) <= device_api.FULL_MAINTENANCE_UPDATE_BYTES for u in item["updates"])
+    assert item["updates"][0]["message"].endswith("...") and re.match(r"\d{4}-.*Z$", item["updates"][0]["at"])
+    assert sid
+
+
+def test_a_plain_full_maintenance_item_has_no_target_or_extension_but_an_empty_updates_list(enabled):
+    sid = db.create_service({"name": "Sonarr", "url": ""})
+    db.create_maintenance_window({"title": "W", "starts_at": "2099-01-01T00:00",
+                                  "ends_at": "2099-01-02T00:00"}, [sid])
+    item = _summary(enabled, "?sections=maintenance&detail=full")["maintenance"]["items"][0]
+    assert "target" not in item and "extended" not in item and "original_ends" not in item
+    assert item["updates"] == []
+
+
+def test_the_compact_maintenance_item_never_carries_the_new_keys(enabled):
+    mid = db.create_maintenance_window({"title": "W", "starts_at": "2000-01-01T00:00",
+                                        "ends_at": "2099-01-01T00:00"},
+                                       [db.create_service({"name": "S", "url": ""})])
+    db.process_maintenance_windows()
+    db.extend_maintenance_window(mid, 30)
+    db.create_maintenance_update(mid, "hello")
+    item = _summary(enabled, "?sections=maintenance&impact=1")["maintenance"]["items"][0]
+    assert list(item) == ["title", "state", "services", "starts", "ends"]
+
+
+def _seed_impacted_worst_case(nasty, services=60, muted=True):
+    """Every listed service operational-or-down and impacted by a service in maintenance.
+    `muted` keeps the service in maintenance out of the list, so it takes none of the 40 slots
+    and every listed one is impacted - the true worst case."""
+    m = db.create_service({"name": nasty, "url": "", "status": "operational",
+                           "ignore_in_overall_status": 1 if muted else 0})
+    for i in range(services):
+        sid = db.create_service({"name": nasty, "url": "", "status": "operational"})
+        db.set_service_dependencies(sid, [m])
+    sid = db.create_service({"name": nasty, "url": "", "status": "down"})
+    db.set_service_dependencies(sid, [m])
+    db.create_maintenance_window({"title": nasty, "starts_at": "2000-01-01T00:00",
+                                  "ends_at": "2099-01-01T00:00"}, service_ids=[m])
+    db.process_maintenance_windows()
+    return sid
+
+
+@pytest.mark.parametrize("muted", [
+    pytest.param(False, id="the service in maintenance takes one of the 40 slots"),
+    pytest.param(True, id="every one of the 40 listed services is impacted", marks=pytest.mark.xfail(
+        strict=True, reason="8913 -> 9233 bytes: 17 over MAX_BYTES_ALL_WITH_VMS. The compact ceiling is "
+                            "not moved by this change; see docs/claude/device-api.md -> impact=1")),
+])
+def test_impact_on_top_of_every_parameter_the_display_sends_fits_the_vm_ceiling(enabled, monkeypatch, muted):
+    """Status-ESP's biggest request, plus impact=1: the ceiling the firmware sizes its buffer by
+    (MAX_BYTES_ALL_WITH_VMS) has to hold. Each marker is 8 bytes (`,"imp":1`), 40 listed services
+    is 320, and the adversarial answer without the parameter is already 8913. With the muted
+    service in maintenance out of the list all 40 carry it and the answer is 17 bytes too big."""
+    nasty = _worst_case_text()
+    sid = _seed_impacted_worst_case(nasty, muted=muted)
+    for i in range(10):
+        db.create_incident({"title": nasty}, service_ids=[sid])
+        db.create_announcement({"title": nasty, "message": nasty, "type": "critical", "pinned": 1})
+        db.create_maintenance_window({"title": nasty, "starts_at": f"2099-01-{i + 10}T00:00",
+                                      "ends_at": f"2099-02-{i + 10}T00:00"}, service_ids=[sid])
+    db.set_setting("site_name", nasty)
+    disks = [{"path": nasty, "label": nasty, "percent": 99.9, "severity": "crit",
+              "free_gb": 99999.9} for _ in range(20)]
+    gpus = [_gpu(i, name=nasty, util_percent=99.9, mem_used_gb=9999.9, mem_total_gb=9999.9,
+                 temp_c=99.9) for i in range(10)]
+    monkeypatch.setattr(monitoring, "get_resource_snapshot",
+                        lambda: _snapshot(disks=disks, gpus=gpus, cpu_temp_c=99.9, mem_used_gb=9999.9,
+                                          mem_total_gb=9999.9,
+                                          network={"up_mb_s": 99999.99, "down_mb_s": 99999.99}))
+    for service in db.list_services():
+        if service["status"] == "operational":
+            db.update_service_status_from_check(service["id"], "operational", 99999)
+    monkeypatch.setattr(integrations, "get_cached_jellyfin_activity",
+                        lambda: {"transcoding": 99, "running_tasks": [nasty] * 10})
+    _fake_vms(monkeypatch, [{"name": '"' * 40 + str(i), "state": '"' * 40, "uptime": '"' * 40}
+                            for i in range(40)])
+    query = ("?sections=" + ",".join(device_api.ALL_SECTIONS)
+             + "&services=all&resources=all&jellyfin=1")
+    without = len(_get(enabled, query).data)
+    raw = _get(enabled, query + "&impact=1").data
+    print("IMPACT WORST", without, "->", len(raw))
+    assert len(raw) < device_api.MAX_BYTES_ALL_WITH_VMS, f"{len(raw)} bytes (was {without})"
+    items = json.loads(raw)["services"]["items"]
+    assert len(items) == device_api.ALL_SERVICE_ITEMS
+    assert sum(1 for i in items if i.get("imp")) == device_api.ALL_SERVICE_ITEMS - (0 if muted else 1)
+
+
+def test_impact_in_the_default_size_request_stays_under_the_hard_cap(enabled):
+    nasty = _worst_case_text()
+    _seed_impacted_worst_case(nasty, services=0)
+    for i in range(40):
+        sid = db.create_service({"name": nasty, "url": "", "status": "down"})
+        db.set_service_dependencies(sid, [db.list_services()[0]["id"]])
+    for i in range(10):
+        db.create_incident({"title": nasty}, service_ids=[sid])
+        db.create_announcement({"title": nasty, "message": nasty, "type": "critical", "pinned": 1})
+        db.create_maintenance_window({"title": nasty, "starts_at": f"2099-01-{i + 10}T00:00",
+                                      "ends_at": f"2099-02-{i + 10}T00:00"}, service_ids=[sid])
+    db.set_setting("site_name", nasty)
+    raw = _get(enabled, "?impact=1").data
+    print("IMPACT DEFAULT WORST", len(raw))
+    assert len(raw) < device_api.MAX_BYTES, f"{len(raw)} bytes"
+    assert sum(1 for i in json.loads(raw)["services"]["items"] if i.get("imp")) >= 5

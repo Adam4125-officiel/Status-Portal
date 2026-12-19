@@ -175,6 +175,16 @@
     and machine select are the macros in `templates/_maintenance_fields.html`; the
     grouping is `_maintenance_service_groups()` (no query), and the "(via machine)" tags
     in `admin_maintenance_form.js` mirror `_machine_match_sql()` - change one, change both.
+  - **"Impacted by maintenance" is display only** (`db._impacted_by_maintenance()`, keys
+    `impacted_by_maintenance` / `impacted_by` on every `list_services()`/`get_service()`
+    row): not in maintenance itself, and something it depends on - transitively, a BFS
+    with a visited set so a cycle ends - is. It must never change `status`,
+    `checked_status`, the overall status, an incident or anything in `health.py` (a test
+    greps `health.py` for the key). The names follow `show_dependencies_public`:
+    `app._enrich_services()` empties `impacted_by` for a service that doesn't publish its
+    dependencies, the device API does the same per item. Its own colour (`--impacted`,
+    both themes), never the maintenance purple. Device API fields are in
+    `docs/claude/device-api.md`.
   - A window with a target is never auto-ended for covering nothing at its start;
     `process_maintenance_windows()` emits one event with `"service": None` for it
     (start or end), and `health._process_maintenance_and_notify()` handles that. Events

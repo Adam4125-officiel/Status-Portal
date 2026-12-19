@@ -1250,18 +1250,59 @@ _ACTIVE_MAINTENANCE_SQL = f"""
 """
 
 
+def _impacted_by_maintenance(conn, services, covered):
+    """{service_id: [names]} for the services that are not in maintenance themselves but
+    depend - directly or through other services - on one that is, the names being those
+    in-maintenance services in sort order. Display only: it feeds a pill on the public
+    card, and never a status, an incident, or the health loop.
+
+    A breadth-first walk of service_dependencies (service_id depends on depends_on_id)
+    from each service, with a visited set so a dependency cycle ends. The edges are one
+    query, and nothing at all is read while no window is in progress - the common case."""
+    if not covered:
+        return {}
+    deps = {}
+    for service_id, depends_on_id in conn.execute(
+            "SELECT service_id, depends_on_id FROM service_dependencies").fetchall():
+        deps.setdefault(service_id, []).append(depends_on_id)
+    order = {r[0]: (r[2], r[0], r[1]) for r in conn.execute(
+        f"SELECT id, name, sort_order FROM services WHERE id IN ({','.join('?' * len(covered))})",
+        list(covered)).fetchall()}
+    impacted = {}
+    for s in services:
+        if s["id"] in covered or s["id"] not in deps:
+            continue
+        seen, queue, reached = {s["id"]}, list(deps[s["id"]]), set()
+        while queue:
+            node = queue.pop(0)
+            if node in seen:
+                continue
+            seen.add(node)
+            if node in covered:
+                reached.add(node)
+            queue.extend(deps.get(node, ()))
+        if reached:
+            impacted[s["id"]] = [order[i][2] for i in sorted(reached, key=lambda i: order[i][:2])]
+    return impacted
+
+
 def _with_maintenance(conn, rows):
     """Turns service rows into dicts carrying the derived maintenance state (see the
-    comment above). One query for the whole list."""
+    comment above). One query for the whole list, plus one for the dependency edges
+    while a window is in progress."""
     services = [dict(r) for r in rows]
     if not services:
         return services
     covered = {r[0] for r in conn.execute(_ACTIVE_MAINTENANCE_SQL).fetchall()}
+    impacted = _impacted_by_maintenance(conn, services, covered)
     for s in services:
         s["checked_status"] = s["status"]
         s["in_maintenance"] = s["id"] in covered
         if s["in_maintenance"]:
             s["status"] = "maintenance"
+        # What a dependency's maintenance may do to this one: shown, never acted on.
+        s["impacted_by"] = impacted.get(s["id"], [])
+        s["impacted_by_maintenance"] = bool(s["impacted_by"])
     return services
 
 
