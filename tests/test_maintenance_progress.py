@@ -321,3 +321,85 @@ def test_grouping_adds_no_query(machines):
     services = db.list_services()
     groups = _maintenance_service_groups(services)
     assert sum(len(g["services"]) for g in groups) == len(services)
+
+
+# ---------------------------------------------------------------------------
+# "Maintenance now" (#6)
+# ---------------------------------------------------------------------------
+def _quick(admin, **fields):
+    return admin.post("/admin/maintenance/quick", data=fields)
+
+
+def _length(window):
+    return datetime.fromisoformat(window["ends_at"]) - datetime.fromisoformat(window["starts_at"])
+
+
+def test_quick_maintenance_on_a_vm_starts_now_and_announces(admin, machines, sent):
+    resp = _quick(admin, target="vm:Media", minutes="45")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/admin/maintenance")
+    window = db.list_maintenance_windows()[0]
+    assert window["title"] == "Maintenance" and window["target"] == "vm:Media"
+    assert window["applied"] == 1 and window["service_names"] == "Sonarr, Radarr"
+    assert _length(window) == timedelta(minutes=45)
+    assert db.get_service(machines["sonarr"])["in_maintenance"]
+    assert [c[0] for c in sent["admin"]] == ["Maintenance started on VM: Media (Sonarr, Radarr)"]
+
+
+def test_quick_maintenance_defaults_to_an_hour_and_clamps(admin, machines):
+    _quick(admin, target="vm:Media")
+    _quick(admin, target="vm:Other", minutes="99999999")
+    by_target = {w["target"]: w for w in db.list_maintenance_windows()}
+    assert _length(by_target["vm:Media"]) == timedelta(minutes=60)
+    assert _length(by_target["vm:Other"]) == timedelta(minutes=10080)
+
+
+def test_quick_maintenance_on_one_service(admin, machines):
+    _quick(admin, service_id=str(machines["loose"]))
+    window = db.list_maintenance_windows()[0]
+    assert window["target"] is None and window["service_names"] == "Loose"
+    assert db.get_service(machines["loose"])["in_maintenance"]
+
+
+def test_quick_maintenance_on_the_host_includes_its_vms(admin, machines):
+    _quick(admin, target="host")
+    assert db.list_maintenance_windows()[0]["service_names"] == "Sonarr, Radarr, Other, SMB"
+
+
+def test_quick_maintenance_on_an_empty_machine_flashes_and_creates_nothing(admin, machines):
+    resp = admin.post("/admin/maintenance/quick", data={"target": "vm:Empty", "next": "/admin/services"},
+                      follow_redirects=True)
+    assert b"Nothing runs on VM: Empty yet" in resp.data
+    assert db.list_maintenance_windows() == []
+
+
+def test_quick_maintenance_refuses_junk(admin, machines):
+    for fields in ({}, {"target": "bogus"}, {"service_id": "abc"}, {"service_id": "999999"}):
+        assert _quick(admin, **fields).status_code == 302
+    assert db.list_maintenance_windows() == []
+
+
+def test_quick_maintenance_returns_to_a_local_next_only(admin, machines):
+    assert _quick(admin, target="vm:Media", next="/admin/services").headers["Location"].endswith("/admin/services")
+    assert _quick(admin, target="vm:Other", next="//elsewhere.example").headers["Location"].endswith("/admin/maintenance")
+    assert _quick(admin, target="host", next="https://elsewhere.example").headers["Location"].endswith("/admin/maintenance")
+
+
+def test_quick_maintenance_needs_a_login(client, machines):
+    client.post("/admin/maintenance/quick", data={"target": "vm:Media"})
+    assert db.list_maintenance_windows() == []
+
+
+def test_every_service_row_has_a_maintenance_now_button(admin, machines):
+    html = admin.get("/admin/services").data.decode()
+    assert html.count("/admin/maintenance/quick") == 5
+    assert 'name="service_id" value="%d"' % machines["loose"] in html
+
+
+def test_only_vms_with_services_get_a_maintenance_now_button(admin, machines, monkeypatch):
+    import monitoring
+    vms = [{"name": "Media", "state": "Running", "uptime": "1d"},
+           {"name": "Lonely", "state": "Running", "uptime": "1d"}]
+    monkeypatch.setattr(monitoring, "get_cached_vm_snapshot", lambda: vms)
+    html = admin.get("/admin/resources").data.decode()
+    assert 'name="target" value="vm:Media"' in html
+    assert "vm:Lonely" not in html

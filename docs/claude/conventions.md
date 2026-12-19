@@ -167,6 +167,14 @@
     `ends_at` keeps the old one's string format (the form's `YYYY-MM-DDTHH:MM`, or full
     ISO) because every comparison with "now" is a string comparison. One notification
     per extension, through `notify_maintenance_progress()`; the edit form sends none.
+  - **"Maintenance now"** (`POST /admin/maintenance/quick`: `target` or `service_id`,
+    `minutes`, a local `next`) is the new-window route with a canned form: it goes
+    through `db.create_maintenance_window()` and `_process_maintenance_and_notify()`, so
+    "Nothing runs on ..." arrives as a flash and nothing is special-cased. The VM button
+    on `/admin/resources` is hidden for a VM nothing is mapped to. The service checklist
+    and machine select are the macros in `templates/_maintenance_fields.html`; the
+    grouping is `_maintenance_service_groups()` (no query), and the "(via machine)" tags
+    in `admin_maintenance_form.js` mirror `_machine_match_sql()` - change one, change both.
   - A window with a target is never auto-ended for covering nothing at its start;
     `process_maintenance_windows()` emits one event with `"service": None` for it
     (start or end), and `health._process_maintenance_and_notify()` handles that. Events

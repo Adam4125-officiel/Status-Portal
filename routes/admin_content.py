@@ -2,7 +2,9 @@
 incidents, maintenance windows, the info page, problem reports, and the admin
 search box. See routes/__init__.py for how this module attaches to the app."""
 import platform
+import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 
 from flask import flash, redirect, render_template, request, url_for
 
@@ -564,6 +566,42 @@ def admin_maintenance_new():
         flash("Maintenance window scheduled.", "success")
         return redirect(url_for("admin_maintenance"))
     return _render_maintenance_form(services)
+
+
+@app.route("/admin/maintenance/quick", methods=["POST"])
+@login_required
+def admin_maintenance_quick():
+    """"Maintenance now" in one click, from a VM row on /admin/resources or a service
+    row on /admin/services: a window titled "Maintenance" that starts now and lasts
+    `minutes` (default 60), for `target` (host / vm:<name>) or one `service_id`. It goes
+    through exactly what the new-window route does, so it is applied and announced at
+    once, and "Nothing runs on ..." comes back as a flash like there."""
+    back = _safe_next_url(request.form.get("next")) or url_for("admin_maintenance")
+    target, error = db.clean_maintenance_target(request.form.get("target"))
+    service_id = (request.form.get("service_id") or "").strip()
+    if error or not (target or service_id.isdigit()):
+        flash(error or "Pick a machine or a service to put in maintenance.", "error")
+        return redirect(back)
+    minutes = db.clean_extend_minutes(request.form.get("minutes"))
+    now = datetime.now(timezone.utc)
+    data = {
+        "title": "Maintenance",
+        "starts_at": now.isoformat(),
+        "ends_at": (now + timedelta(minutes=minutes)).isoformat(),
+        "target": target or "",
+        "include_vms": "0" if request.form.get("include_vms") == "0" else "1",
+    }
+    try:
+        db.create_maintenance_window(data, [service_id] if service_id.isdigit() and not target else [])
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
+    except sqlite3.IntegrityError:  # a service id that doesn't exist (deleted since the page loaded)
+        flash("That service no longer exists.", "error")
+        return redirect(back)
+    health._process_maintenance_and_notify()
+    flash(f"Maintenance started for {minutes} minutes.", "success")
+    return redirect(back)
 
 
 @app.route("/admin/maintenance/<int:mid>/edit", methods=["GET", "POST"])
