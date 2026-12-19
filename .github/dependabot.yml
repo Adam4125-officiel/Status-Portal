@@ -14,7 +14,12 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 0
 
+  # GitHub Actions bumps are safe to take as Dependabot writes them, but one PR per
+  # action per week was noise: one grouped PR a month instead.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]
