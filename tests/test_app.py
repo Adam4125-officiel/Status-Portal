@@ -1,7 +1,6 @@
 import io
 import os
 from datetime import datetime, timedelta, timezone
-import platform
 import re
 import sqlite3
 import tempfile

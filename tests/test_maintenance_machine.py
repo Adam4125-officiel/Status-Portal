@@ -12,6 +12,8 @@ docs/claude/conventions.md -> "Maintenance is derived"):
 - a machine window is never auto-ended for covering nothing at its start."""
 
 import json
+import platform
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -413,7 +415,6 @@ def test_the_public_page_shows_the_machine_and_the_resolved_services(client, mac
 
 
 def test_the_public_page_never_names_the_host_machine(client, machines):
-    import platform
     _in_progress(target="host", title="Reboot")
     db.process_maintenance_windows()
     html = client.get("/").data.decode()
@@ -471,9 +472,8 @@ def _post_new(client, **fields):
 
 
 def test_the_form_offers_a_target_select_with_the_host_and_each_mapped_vm(admin):
-    import platform
     html = admin.get("/admin/maintenance/new").data.decode()
-    options = dict((v, label.strip()) for v, label in __import__("re").findall(
+    options = dict((v, label.strip()) for v, label in re.findall(
         r'<option value="([^"]*)"[^>]*>([^<]*)</option>', html))
     assert options[""] == "— none —"
     assert options["host"] == f"Host ({platform.node()})"
@@ -535,7 +535,6 @@ def test_the_edit_form_selects_the_target_and_ticks_only_the_named_services(admi
     mid = _window("vm:Media", [machines["loose"]])
     html = admin.get(f"/admin/maintenance/{mid}/edit").data.decode()
     assert '<option value="vm:Media" selected>' in html
-    import re
     ticked = {int(m.group(1)) for m in re.finditer(
         r'<input type="checkbox" name="service_id" value="(\d+)"([^>]*)>', html)
         if re.search(r'(?<![\w-])checked(?![\w-])', m.group(2))}
@@ -593,3 +592,11 @@ def test_a_window_created_in_the_past_through_the_form_applies_at_once(admin, ma
 def test_the_admin_list_shows_the_machine(admin, machines):
     _window("vm:Media")
     assert b"on VM: Media" in admin.get("/admin/maintenance").data
+
+
+def test_vm_names_that_differ_only_in_case_are_separate_machines(admin, machines):
+    """Coverage matches run_target exactly, so the select must offer each spelling."""
+    _svc("Lower", "vm:media", 9)
+    html = admin.get("/admin/maintenance/new").data.decode()
+    assert '<option value="vm:Media"' in html and '<option value="vm:media"' in html
+    assert _covered(_window("vm:media")) == ["Lower"]

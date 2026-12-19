@@ -38,7 +38,7 @@ _logger = logging.getLogger("app")
 @app.route("/api/status")
 def api_status():
     # maintenance_windows below are published as the db returns them, every key (target,
-    # include_vms, target_label, explicit_service_ids included) - see test_api_status_publishes_machine_keys.
+    # include_vms, target_label, explicit_service_ids included) - see test_api_status_publishes_the_machine_keys.
     services = _enrich_services(db.list_services())
     incidents = _enrich_incidents(db.list_incidents(limit=8, max_age_days=_public_history_days()))
     announcements = db.list_active_announcements(limit=10)

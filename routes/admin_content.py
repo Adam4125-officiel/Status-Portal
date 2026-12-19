@@ -477,16 +477,16 @@ def _maintenance_machines(services, current=None):
     never from the live VM snapshot: a VM that is off (so not detected) still has
     services on it. `current` is the window's own target, kept in the list even when
     nothing maps to it any more, so editing the window doesn't silently drop it."""
-    vm_names = {}
+    vm_names = set()
     for s in services:
         run_target = (s.get("run_target") or "").strip()
         if run_target.startswith("vm:") and run_target[3:]:
-            vm_names.setdefault(run_target[3:].lower(), run_target[3:])
+            vm_names.add(run_target[3:])
     if current and current.startswith("vm:") and current[3:]:
-        vm_names.setdefault(current[3:].lower(), current[3:])
+        vm_names.add(current[3:])
     # The admin panel may name the host; nothing public does (db.maintenance_target_label).
     machines = [{"value": "host", "label": f"Host ({platform.node()})"}]
-    for name in sorted(vm_names.values(), key=str.lower):
+    for name in sorted(vm_names, key=lambda n: (n.lower(), n)):
         machines.append({"value": f"vm:{name}", "label": f"VM: {name}"})
     return machines
 
