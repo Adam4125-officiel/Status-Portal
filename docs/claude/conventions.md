@@ -185,6 +185,11 @@
     dependencies, the device API does the same per item. Its own colour (`--impacted`,
     both themes), never the maintenance purple. Device API fields are in
     `docs/claude/device-api.md`.
+  - **Recurring windows are made ahead of time, not interpreted at read time**
+    (`recurring_maintenance.py`, `docs/claude/scheduler.md`): a schedule row is a template,
+    its occurrences are ordinary windows with `schedule_id`, unique on `(schedule_id,
+    starts_at)`. Anything that reads windows needs no change for them; keep it that way, a
+    "schedule-aware" read path would be a second definition of what a window is.
   - A window with a target is never auto-ended for covering nothing at its start;
     `process_maintenance_windows()` emits one event with `"service": None` for it
     (start or end), and `health._process_maintenance_and_notify()` handles that. Events

@@ -69,6 +69,8 @@ PAGES = [
     ("admin_incident_form.html", "admin_incident_new", "Incidents · New incident"),
     ("admin_maintenance.html", "admin_maintenance", "Maintenance"),
     ("admin_maintenance_form.html", "admin_maintenance_new", "Maintenance · New window"),
+    ("admin_maintenance_schedule_form.html", "admin_maintenance_schedule_new",
+     "Maintenance · New recurring window"),
     ("admin_reports.html", "admin_reports", "Reports"),
     ("admin_announcements.html", "admin_announcements", "Announcements"),
     ("admin_announcement_form.html", "admin_announcement_new", "Announcements · New"),

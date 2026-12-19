@@ -45,4 +45,60 @@
 {% else %}
 <div class="empty-state">No maintenance windows scheduled.</div>
 {% endif %}
+
+<div class="admin-header" style="margin-top: 36px;">
+  <h1 style="font-size: 16px;">Recurring</h1>
+  <a class="btn" href="{{ url_for('admin_maintenance_schedule_new') }}">+ Recurring</a>
+</div>
+<p style="color: var(--text-dim); font-size: 13px; margin-top: -10px; margin-bottom: 20px;">
+  A recurring schedule makes ordinary maintenance windows for you: the next week's worth
+  are created ahead of time, so you can still edit, extend or delete one like any other.
+  Times are UTC and do not move with daylight saving.
+</p>
+{% if schedules %}
+<div class="admin-table">
+  <table>
+    <thead><tr><th>What</th><th>When (UTC)</th><th>Next</th><th>On</th><th></th></tr></thead>
+    <tbody>
+      {% for sch in schedules %}
+      <tr>
+        <td>
+          <strong>{{ sch.title }}</strong>
+          <div class="field-hint">{{ sch.service_names or '—' }}{% if sch.target_label %} · on {{ sch.target_label }}{% endif %}</div>
+        </td>
+        <td>{{ sch.weekday_labels }} at {{ sch.start_time }} for {{ sch.duration_minutes }} min</td>
+        <td>{% if sch.enabled and sch.next_start %}{{ sch.next_start }}{% else %}—{% endif %}</td>
+        <td>
+          <form action="{{ url_for('admin_maintenance_schedule_toggle', sid=sch.id) }}" method="POST"
+                class="switch-form" data-autosubmit>
+            <input type="hidden" name="enabled" value="{{ 0 if sch.enabled else 1 }}">
+            <label class="switch">
+              <input type="checkbox" {{ 'checked' if sch.enabled }} aria-label="Recurring maintenance {{ sch.title }} is on">
+              <span class="switch__track"><span class="switch__thumb"></span></span>
+            </label>
+            <button type="submit" class="btn secondary switch-form__fallback">Save</button>
+          </form>
+        </td>
+        <td class="actions">
+          {% if sch.enabled and sch.next_start %}
+          <form action="{{ url_for('admin_maintenance_schedule_skip', sid=sch.id) }}" method="POST" style="display:inline"
+                data-confirm="Skip the occurrence on {{ sch.next_start }} UTC? It will not be created again.">
+            <button type="submit" class="btn secondary" style="padding:4px 10px;">Skip next</button>
+          </form>
+          {% endif %}
+          <a href="{{ url_for('admin_maintenance_schedule_edit', sid=sch.id) }}">Edit</a>
+          <form action="{{ url_for('admin_maintenance_schedule_delete', sid=sch.id) }}" method="POST" style="display:inline"
+                data-confirm="Delete this recurring maintenance? Its windows that have not started are deleted; ones already started stay in the history.">
+            <button type="submit" class="btn danger" style="padding:4px 10px;">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="empty-state">Nothing recurring yet.</div>
+{% endif %}
+<script src="{{ asset_url('js/admin_toggle.js') }}"></script>
 {% endblock %}

@@ -666,6 +666,42 @@ def init_db():
         )
     """)
 
+    # Recurring maintenance: a schedule is a template, the portal materialises its next
+    # occurrences as ordinary maintenance_windows (maintenance_windows.schedule_id says
+    # which schedule made one). See recurring_maintenance.py.
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS maintenance_schedules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            target TEXT DEFAULT NULL,             -- like maintenance_windows.target
+            include_vms INTEGER NOT NULL DEFAULT 1,
+            weekdays TEXT NOT NULL,               -- "6" or "0,6", Monday = 0
+            start_time TEXT NOT NULL,             -- "HH:MM", UTC
+            duration_minutes INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS maintenance_schedule_services (
+            schedule_id INTEGER NOT NULL,
+            service_id INTEGER NOT NULL,
+            PRIMARY KEY (schedule_id, service_id),
+            FOREIGN KEY (schedule_id) REFERENCES maintenance_schedules (id) ON DELETE CASCADE,
+            FOREIGN KEY (service_id) REFERENCES services (id) ON DELETE CASCADE
+        )
+    """)
+    # "Skip the next occurrence": remembered by start time, so the task never makes it again.
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS maintenance_schedule_skips (
+            schedule_id INTEGER NOT NULL,
+            starts_at TEXT NOT NULL,
+            PRIMARY KEY (schedule_id, starts_at),
+            FOREIGN KEY (schedule_id) REFERENCES maintenance_schedules (id) ON DELETE CASCADE
+        )
+    """)
+
     # Same idea for incidents - incidents.service_id stays as the "primary" service
     # (used by RSS/auto-incident/anything that only ever expects one), this table
     # holds the full set for an admin-created incident spanning multiple services.
@@ -871,6 +907,9 @@ def init_db():
     # What ends_at was when a window in progress was first extended (see
     # extend_maintenance_window); NULL until then, never overwritten after.
     _ensure_column(conn, "maintenance_windows", "original_ends_at", "TEXT DEFAULT NULL")
+    # The recurring schedule that made a window, or NULL. No foreign key on purpose: deleting
+    # a schedule leaves the windows it already ran as history.
+    _ensure_column(conn, "maintenance_windows", "schedule_id", "INTEGER DEFAULT NULL")
     # Both off by default - run_target/dependencies started admin-only, these are an
     # explicit per-service opt-in to also show them on the public card.
     _ensure_column(conn, "services", "show_run_target_public", "INTEGER NOT NULL DEFAULT 0")
@@ -1020,6 +1059,10 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_mw_services_window ON maintenance_window_services (window_id)",
         "CREATE INDEX IF NOT EXISTS idx_mw_services_service ON maintenance_window_services (service_id)",
         "CREATE INDEX IF NOT EXISTS idx_maintenance_updates_window ON maintenance_updates (window_id)",
+        # What keeps a restart (or two overlapping runs of the task) from making an occurrence
+        # twice: create_maintenance_window(schedule_id=...) is an INSERT OR IGNORE against it.
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_maintenance_windows_schedule "
+        "ON maintenance_windows (schedule_id, starts_at) WHERE schedule_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS idx_service_dependencies_service ON service_dependencies (service_id)",
         # What a machine-targeted maintenance window joins on, on every public page load.
         "CREATE INDEX IF NOT EXISTS idx_services_run_target ON services (run_target)",
@@ -2397,13 +2440,15 @@ def _window_target(data):
     return target, include_vms
 
 
-def create_maintenance_window(data, service_ids=None):
+def create_maintenance_window(data, service_ids=None, schedule_id=None):
     """service_ids: explicit list for a multi-service window. Falls back to the
     single data['service_id'] when omitted, so existing single-service
     callers/tests keep working unchanged. data['target'] ('host' / 'vm:<name>') adds a
     machine on top of, or instead of, those services - then service_ids may be empty.
     ValueError when the window would cover nothing (no services, and the machine has
-    none mapped yet)."""
+    none mapped yet). `schedule_id` marks a window a recurring schedule made; it is an
+    INSERT OR IGNORE against the unique (schedule_id, starts_at) index, and returns None
+    when that occurrence already exists."""
     if service_ids is None:
         service_ids = [data["service_id"]] if data.get("service_id") not in (None, "") else []
     service_ids = [int(sid) for sid in dict.fromkeys(int(sid) for sid in service_ids)]
@@ -2411,12 +2456,15 @@ def create_maintenance_window(data, service_ids=None):
     conn = get_db()
     try:
         legacy_id = _legacy_service_id(conn, service_ids, target, include_vms)
-        cur = conn.execute("""
-            INSERT INTO maintenance_windows (service_id, title, description, starts_at, ends_at,
-                                             created_at, target, include_vms)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        cur = conn.execute(f"""
+            INSERT {'OR IGNORE ' if schedule_id is not None else ''}INTO maintenance_windows
+                (service_id, title, description, starts_at, ends_at, created_at, target, include_vms,
+                 schedule_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (legacy_id, data["title"], data.get("description", ""),
-              data["starts_at"], data["ends_at"], now_iso(), target, include_vms))
+              data["starts_at"], data["ends_at"], now_iso(), target, include_vms, schedule_id))
+        if schedule_id is not None and cur.rowcount == 0:
+            return None  # that occurrence already exists
         new_id = cur.lastrowid
         conn.executemany("INSERT INTO maintenance_window_services (window_id, service_id) VALUES (?, ?)",
                           [(new_id, sid) for sid in service_ids])
@@ -2533,6 +2581,211 @@ def delete_maintenance_window(mid):
     of the service's to put back."""
     conn = get_db()
     conn.execute("DELETE FROM maintenance_windows WHERE id=?", (mid,))
+    conn.commit()
+    conn.close()
+
+
+# ---------- Recurring maintenance (schedules) ----------
+WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def clean_weekdays(raw):
+    """(weekdays, error): "0,6" style, Monday = 0, sorted and de-duplicated. `raw` is a
+    comma string or a list of the ticked boxes' values."""
+    parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").split(",")
+    days = set()
+    for part in parts:
+        part = str(part).strip()
+        if not part:
+            continue
+        if not part.isdigit() or not 0 <= int(part) <= 6:
+            return None, "Pick weekdays from Monday to Sunday."
+        days.add(int(part))
+    if not days:
+        return None, "Pick at least one weekday."
+    return ",".join(str(d) for d in sorted(days)), None
+
+
+def clean_start_time(raw):
+    """(HH:MM, error) - a 24-hour UTC time of day."""
+    raw = str(raw or "").strip()
+    try:
+        parsed = datetime.strptime(raw, "%H:%M")
+    except ValueError:
+        return None, "The start time must be a time of day like 02:30 (UTC)."
+    return parsed.strftime("%H:%M"), None
+
+
+def schedule_weekday_list(schedule):
+    """A schedule's weekdays as ints."""
+    return [int(d) for d in str(schedule["weekdays"]).split(",") if d.strip().isdigit()]
+
+
+def _schedule_fields(data):
+    """The validated columns of a schedule from submitted data; ValueError with a
+    message fit for a flash."""
+    title = str(data.get("title") or "").strip()
+    if not title:
+        raise ValueError("Give the recurring maintenance a title.")
+    weekdays, error = clean_weekdays(data.get("weekdays"))
+    if error:
+        raise ValueError(error)
+    start_time, error = clean_start_time(data.get("start_time"))
+    if error:
+        raise ValueError(error)
+    try:
+        duration = int(str(data.get("duration_minutes", "")).strip())
+    except ValueError:
+        raise ValueError("The duration must be a number of minutes.") from None
+    if not 1 <= duration <= MAX_EXTEND_MINUTES:
+        raise ValueError(f"The duration must be between 1 and {MAX_EXTEND_MINUTES} minutes.")
+    target, include_vms = _window_target(data)
+    return {"title": title, "description": str(data.get("description") or ""), "target": target,
+            "include_vms": include_vms, "weekdays": weekdays, "start_time": start_time,
+            "duration_minutes": duration}
+
+
+def _attach_schedule_extras(conn, schedules):
+    ids = [sch["id"] for sch in schedules]
+    names = {sid: [] for sid in ids}
+    if ids:
+        for r in conn.execute(f"""
+                SELECT ss.schedule_id, s.id, s.name FROM maintenance_schedule_services ss
+                JOIN services s ON s.id = ss.service_id
+                WHERE ss.schedule_id IN ({','.join('?' * len(ids))}) ORDER BY s.sort_order, s.id""",
+                ids).fetchall():
+            names[r["schedule_id"]].append({"id": r["id"], "name": r["name"]})
+    for sch in schedules:
+        sch["services"] = names[sch["id"]]
+        sch["explicit_service_ids"] = [s["id"] for s in sch["services"]]
+        sch["service_names"] = ", ".join(s["name"] for s in sch["services"])
+        sch["target_label"] = maintenance_target_label(sch["target"], sch["include_vms"])
+        sch["weekday_list"] = schedule_weekday_list(sch)
+        sch["weekday_labels"] = ", ".join(WEEKDAY_NAMES[d][:3] for d in sch["weekday_list"])
+    return schedules
+
+
+def list_maintenance_schedules():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM maintenance_schedules ORDER BY id").fetchall()
+    schedules = _attach_schedule_extras(conn, [dict(r) for r in rows])
+    conn.close()
+    return schedules
+
+
+def get_maintenance_schedule(sid):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM maintenance_schedules WHERE id=?", (sid,)).fetchone()
+    schedules = _attach_schedule_extras(conn, [dict(row)]) if row else []
+    conn.close()
+    return schedules[0] if schedules else None
+
+
+def _write_schedule(conn, sid, fields, service_ids, enabled):
+    _legacy_service_id(conn, service_ids, fields["target"], fields["include_vms"])  # ValueError: nothing
+    if sid is None:
+        cur = conn.execute("""
+            INSERT INTO maintenance_schedules (title, description, target, include_vms, weekdays,
+                                               start_time, duration_minutes, enabled, created_at)
+            VALUES (:title, :description, :target, :include_vms, :weekdays, :start_time,
+                    :duration_minutes, :enabled, :created_at)
+        """, {**fields, "enabled": enabled, "created_at": now_iso()})
+        sid = cur.lastrowid
+    else:
+        conn.execute("""
+            UPDATE maintenance_schedules SET title=:title, description=:description, target=:target,
+                   include_vms=:include_vms, weekdays=:weekdays, start_time=:start_time,
+                   duration_minutes=:duration_minutes, enabled=:enabled WHERE id=:id
+        """, {**fields, "enabled": enabled, "id": sid})
+        conn.execute("DELETE FROM maintenance_schedule_services WHERE schedule_id=?", (sid,))
+    conn.executemany("INSERT INTO maintenance_schedule_services (schedule_id, service_id) VALUES (?, ?)",
+                     [(sid, service_id) for service_id in service_ids])
+    conn.commit()
+    return sid
+
+
+def _schedule_service_ids(service_ids):
+    return [int(sid) for sid in dict.fromkeys(int(sid) for sid in service_ids or ())]
+
+
+def create_maintenance_schedule(data, service_ids=None):
+    """A recurring schedule (see recurring_maintenance.py). Validated like a window:
+    weekdays, a UTC start time, a duration, and at least one service or a machine that has
+    something on it right now. ValueError, nothing stored, when not."""
+    fields = _schedule_fields(data)
+    conn = get_db()
+    try:
+        return _write_schedule(conn, None, fields, _schedule_service_ids(service_ids),
+                               0 if str(data.get("enabled", "1")) == "0" else 1)
+    finally:
+        conn.close()
+
+
+def update_maintenance_schedule(sid, data, service_ids=None):
+    fields = _schedule_fields(data)
+    conn = get_db()
+    try:
+        if conn.execute("SELECT 1 FROM maintenance_schedules WHERE id=?", (sid,)).fetchone() is None:
+            raise ValueError("That recurring maintenance no longer exists.")
+        _write_schedule(conn, sid, fields, _schedule_service_ids(service_ids),
+                        0 if str(data.get("enabled", "1")) == "0" else 1)
+    finally:
+        conn.close()
+
+
+def set_maintenance_schedule_enabled(sid, enabled):
+    conn = get_db()
+    conn.execute("UPDATE maintenance_schedules SET enabled=? WHERE id=?", (1 if enabled else 0, sid))
+    conn.commit()
+    conn.close()
+
+
+def delete_maintenance_schedule(sid):
+    """Deletes the schedule and the windows it made that have not started. Windows already
+    applied or ended are history and stay (their schedule_id just points at nothing)."""
+    conn = get_db()
+    conn.execute("DELETE FROM maintenance_windows WHERE schedule_id=? AND applied=0", (sid,))
+    conn.execute("DELETE FROM maintenance_schedules WHERE id=?", (sid,))
+    conn.commit()
+    conn.close()
+
+
+def delete_future_schedule_windows(sid):
+    """Removes the not-yet-applied windows a schedule made, which is what an edit or a
+    switch-off does before the task makes them again. Returns how many."""
+    conn = get_db()
+    cur = conn.execute("DELETE FROM maintenance_windows WHERE schedule_id=? AND applied=0", (sid,))
+    conn.commit()
+    conn.close()
+    return cur.rowcount
+
+
+def schedule_skips(sid):
+    conn = get_db()
+    skips = {r[0] for r in conn.execute(
+        "SELECT starts_at FROM maintenance_schedule_skips WHERE schedule_id=?", (sid,)).fetchall()}
+    conn.close()
+    return skips
+
+
+def add_schedule_skip(sid, starts_at):
+    """Records an occurrence as skipped and deletes its window if it has been made and has
+    not started. Returns whether a window was deleted."""
+    conn = get_db()
+    conn.execute("INSERT OR IGNORE INTO maintenance_schedule_skips (schedule_id, starts_at) VALUES (?, ?)",
+                 (sid, starts_at))
+    cur = conn.execute("DELETE FROM maintenance_windows WHERE schedule_id=? AND starts_at=? AND applied=0",
+                       (sid, starts_at))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def prune_schedule_skips(sid, before):
+    """Forgets skips for occurrences already in the past (`before` is a start-time string)."""
+    conn = get_db()
+    conn.execute("DELETE FROM maintenance_schedule_skips WHERE schedule_id=? AND starts_at < ?",
+                 (sid, before))
     conn.commit()
     conn.close()
 

@@ -5374,6 +5374,7 @@ ADMIN_PAGES_FOR_MARKUP_CHECK = (
     "/admin/tasks", "/admin/about", "/admin/system", "/admin/integrations",
     "/admin/reports", "/admin/users", "/admin/discord-bot", "/admin/incidents",
     "/admin/maintenance", "/admin/logs", "/admin/2fa", "/admin/info", "/admin/device",
+    "/admin/maintenance/schedules/new",
 )
 
 

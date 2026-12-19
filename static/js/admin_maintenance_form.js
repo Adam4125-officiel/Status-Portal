@@ -46,7 +46,11 @@
       endsInput.value = new Date(start.getTime() + minutes * 60000).toISOString().slice(0, 16);
     });
   });
+})();
 
+// The machine fields are shared with the recurring-maintenance form, which has no start or
+// end box, so they live in their own function: the one above returns early without those.
+(function () {
   // "Include its VMs" only means something for the host, so it is hidden for any other
   // target (the server ignores it then too).
   var targetSelect = document.getElementById('target');

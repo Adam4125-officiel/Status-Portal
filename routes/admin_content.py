@@ -14,6 +14,7 @@ import discord_bot
 import health
 import monitoring
 import notifications
+import recurring_maintenance
 import user_notify
 from app import _safe_next_url, _service_defaults, app, login_required
 
@@ -539,7 +540,111 @@ def _maintenance_form_data(window_locked=False):
 @login_required
 def admin_maintenance():
     windows = db.list_maintenance_windows()
-    return render_template("admin_maintenance.html", windows=windows, active="maintenance")
+    schedules = db.list_maintenance_schedules()
+    for schedule in schedules:
+        nxt = recurring_maintenance.next_occurrence(schedule)
+        schedule["next_start"] = nxt.strftime("%Y-%m-%d %H:%M") if nxt else None
+    return render_template("admin_maintenance.html", windows=windows, schedules=schedules,
+                           active="maintenance")
+
+
+# ---- Recurring maintenance (schedules) ----
+def _render_schedule_form(schedule=None):
+    services = db.list_services()
+    return render_template("admin_maintenance_schedule_form.html", schedule=schedule, services=services,
+                           service_groups=_maintenance_service_groups(services),
+                           machines=_maintenance_machines(services, schedule["target"] if schedule else None),
+                           weekday_names=db.WEEKDAY_NAMES, active="maintenance")
+
+
+def _schedule_form_data():
+    """The schedule form as the dict db.create/update_maintenance_schedule() take: the ticked
+    weekday boxes as one list, and the unticked include_vms checkbox spelled out."""
+    data = request.form.to_dict()
+    data["weekdays"] = request.form.getlist("weekday")
+    data["include_vms"] = "1" if request.form.get("include_vms") else "0"
+    data["enabled"] = "1" if request.form.get("enabled") else "0"
+    return data
+
+
+def _save_schedule(sid=None):
+    """Shared by the new and edit routes. Returns the schedule id, or None after flashing why
+    it could not be saved. Saving makes the coming windows straight away rather than waiting
+    for the task."""
+    service_ids = request.form.getlist("service_id")
+    target, error = db.clean_maintenance_target(request.form.get("target"))
+    if error or not (service_ids or target):
+        flash(error or "Check at least one service, or pick a target machine.", "error")
+        return None
+    try:
+        if sid is None:
+            sid = db.create_maintenance_schedule(_schedule_form_data(), service_ids)
+        else:
+            db.update_maintenance_schedule(sid, _schedule_form_data(), service_ids)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return None
+    created, unresolved = recurring_maintenance.rematerialise_schedule(sid)
+    flash(f"Recurring maintenance saved: {created} window(s) scheduled for the next "
+          f"{recurring_maintenance.HORIZON_DAYS} days.", "success")
+    return sid
+
+
+@app.route("/admin/maintenance/schedules/new", methods=["GET", "POST"])
+@login_required
+def admin_maintenance_schedule_new():
+    if request.method == "POST":
+        if _save_schedule() is not None:
+            return redirect(url_for("admin_maintenance"))
+    return _render_schedule_form()
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/edit", methods=["GET", "POST"])
+@login_required
+def admin_maintenance_schedule_edit(sid):
+    schedule = db.get_maintenance_schedule(sid)
+    if not schedule:
+        flash("Recurring maintenance not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    if request.method == "POST":
+        if _save_schedule(sid) is not None:
+            return redirect(url_for("admin_maintenance"))
+    return _render_schedule_form(schedule)
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/toggle", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_toggle(sid):
+    """On/off. Off removes the windows it made that have not started (nothing is going to
+    happen); on makes them again."""
+    if not db.get_maintenance_schedule(sid):
+        flash("Recurring maintenance not found.", "error")
+        return redirect(url_for("admin_maintenance"))
+    enabled = request.form.get("enabled") == "1"
+    db.set_maintenance_schedule_enabled(sid, enabled)
+    recurring_maintenance.rematerialise_schedule(sid)
+    flash("Recurring maintenance switched on." if enabled else "Recurring maintenance switched off.",
+          "success")
+    return redirect(url_for("admin_maintenance"))
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/skip", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_skip(sid):
+    skipped = recurring_maintenance.skip_next(sid)
+    if skipped:
+        flash(f"Skipped the occurrence on {skipped.replace('T', ' ')} UTC.", "success")
+    else:
+        flash("There is no upcoming occurrence to skip.", "error")
+    return redirect(url_for("admin_maintenance"))
+
+
+@app.route("/admin/maintenance/schedules/<int:sid>/delete", methods=["POST"])
+@login_required
+def admin_maintenance_schedule_delete(sid):
+    db.delete_maintenance_schedule(sid)
+    flash("Recurring maintenance removed. Windows that already started stay in the history.", "success")
+    return redirect(url_for("admin_maintenance"))
 
 
 @app.route("/admin/maintenance/new", methods=["GET", "POST"])

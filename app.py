@@ -40,6 +40,7 @@ import logging_setup
 import markdown_render
 import media_search
 import monitoring
+import recurring_maintenance
 import scheduler
 import seerr_alerts
 import throttle
